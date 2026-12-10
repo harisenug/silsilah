@@ -30,3 +30,66 @@ export interface FamilyBookData {
   people: Record<string, Person>;
   families: Record<string, NuclearFamily>;
 }
+
+export interface FamilyAdminRecord {
+  uid: string;
+  email: string;
+  displayName: string;
+  approvedBy: 'admin' | 'code';
+  codeHash?: string;
+  bookId: string | null;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface AdminRequestRecord {
+  uid: string;
+  email: string;
+  displayName: string;
+  familyTitle: string;
+  note?: string;
+  status: 'pending' | 'approved' | 'rejected';
+  reviewedBy?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface AdminCodeRecord {
+  codeHash: string;
+  rawCode: string;
+  label: string;
+  active: boolean;
+  maxUses: number;
+  usedCount?: number;
+  createdByUid: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface BookMemberRecord {
+  bookId: string;
+  email: string;
+  name: string;
+  addedByUid: string;
+  createdAt?: unknown;
+}
+
+export interface BookMembershipRecord {
+  id: string;
+  bookId: string;
+  bookTitle: string;
+  ownerUid: string;
+  ownerName: string;
+  email: string;
+  memberName: string;
+  createdAt?: unknown;
+}
+
+export interface CloudBookRecord extends FamilyBookData {
+  id: string;
+  ownerUid: string;
+  ownerEmail: string;
+  ownerName: string;
+  updatedByUid?: string;
+  updatedByName?: string;
+}

@@ -1,6 +1,9 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { onAuthStateChanged, signInWithPopup, signOut, User } from 'firebase/auth';
 import {
   BookOpen,
+  BookPlus,
+  Check,
   ChevronLeft,
   ChevronRight,
   Cloud,
@@ -8,17 +11,48 @@ import {
   Edit3,
   Eye,
   Heart,
+  HeartHandshake,
   Home,
   ImagePlus,
+  KeyRound,
+  LogIn,
   LogOut,
+  Pencil,
   RefreshCw,
   Save,
   Search,
+  Trash2,
   Upload,
   UserPlus,
   Users,
 } from 'lucide-react';
+import { AppAdminPanel } from './components/AppAdminPanel';
+import { ContributorsModal } from './components/ContributorsModal';
+import { CreateBookModal } from './components/CreateBookModal';
+import { FamilyAdminRegisterModal } from './components/FamilyAdminRegisterModal';
+import { FamilyTreeDiagram } from './components/FamilyTreeDiagram';
 import { createInitialBookData } from './data/sampleBook';
+import { analyzeFamilyTree, getExpectedSpouseInLawLabel } from './utils/familyKinship';
+import { APP_ADMIN_EMAIL, auth, DEFAULT_GOOGLE_CLIENT_ID, googleProvider } from './firebase';
+import {
+  activateAppAdminAsFamilyAdmin,
+  addContributorToBook,
+  approveAdminRequestByAppAdmin,
+  createCbtAccessCodeByAppAdmin,
+  createSingleFamilyBook,
+  deleteCbtAccessCodeByAppAdmin,
+  fetchWorkspaceSnapshot,
+  isAppAdminUser,
+  loadBookById,
+  redeemAccessCodeAsFamilyAdmin,
+  rejectAdminRequestByAppAdmin,
+  removeContributorFromBook,
+  saveBookToCloud,
+  submitAdminRegistrationRequest,
+  syncUserProfile,
+  toggleCbtAccessCodeByAppAdmin,
+  WorkspaceSnapshot,
+} from './services/familyCloudService';
 import {
   fetchDriveImageAsObjectUrl,
   findOrCreateBookInDrive,
@@ -26,26 +60,51 @@ import {
   saveBookToDrive,
   uploadPhotoToDrive,
 } from './services/googleDriveService';
-import { FamilyBookData, Gender, NuclearFamily, Person } from './types/family';
+import {
+  AdminCodeRecord,
+  AdminRequestRecord,
+  CloudBookRecord,
+  FamilyBookData,
+  Gender,
+  NuclearFamily,
+  Person,
+} from './types/family';
 
-const CLIENT_ID = import.meta.env.VITE_GOOGLE_CLIENT_ID as string;
+type AppView = 'book' | 'diagram' | 'books' | 'admin';
 
 export default function App() {
+  // Firebase Auth & RBAC Workspace State
+  const [authReady, setAuthReady] = useState(false);
+  const [currentUser, setCurrentUser] = useState<User | null>(null);
+  const [workspace, setWorkspace] = useState<WorkspaceSnapshot | null>(null);
+  const [activeView, setActiveView] = useState<AppView>('book');
+  const [activeCloudBook, setActiveCloudBook] = useState<CloudBookRecord | null>(null);
+  const [hasUnsavedCloudChanges, setHasUnsavedCloudChanges] = useState(false);
+  const [isWorkspaceBusy, setIsWorkspaceBusy] = useState(false);
+
+  // Modals
+  const [isRegisterAdminOpen, setIsRegisterAdminOpen] = useState(false);
+  const [isCreateBookOpen, setIsCreateBookOpen] = useState(false);
+  const [isContributorsOpen, setIsContributorsOpen] = useState(false);
+
+  // Book Viewer & Editor State
   const [book, setBook] = useState<FamilyBookData>(() => createInitialBookData());
   const [currentFamilyId, setCurrentFamilyId] = useState<string>('fam-1');
   const [historyStack, setHistoryStack] = useState<string[]>([]);
   const [isEditMode, setIsEditMode] = useState<boolean>(false);
+  const [editingCoupleSide, setEditingCoupleSide] = useState<'husband' | 'wife' | 'family' | null>(
+    null
+  );
+  const [editingChildId, setEditingChildId] = useState<string | null>(null);
 
   // Pencarian nama anggota keluarga
   const [searchQuery, setSearchQuery] = useState<string>('');
 
-  // State Google Drive
-  const [accessToken, setAccessToken] = useState<string | null>(null);
+  // State Google Drive (untuk sync backup & foto)
+  const [driveAccessToken, setDriveAccessToken] = useState<string | null>(null);
   const [driveFileId, setDriveFileId] = useState<string | null>(null);
-  const [statusMessage, setStatusMessage] = useState<string>('Mode Lokal (Contoh)');
-  const [isSyncing, setIsSyncing] = useState<boolean>(false);
-
-  // Cache URL gambar dari Google Drive (fileId -> objectUrl)
+  const [statusMessage, setStatusMessage] = useState<string>('Mode Contoh Lokal');
+  const [isDriveSyncing, setIsDriveSyncing] = useState<boolean>(false);
   const [photoUrls, setPhotoUrls] = useState<Record<string, string>>({});
 
   // Form tambah anak
@@ -53,11 +112,96 @@ export default function App() {
   const [newChildGender, setNewChildGender] = useState<Gender>('M');
   const [newChildBirthYear, setNewChildBirthYear] = useState('');
 
-  // Input file tersembunyi untuk Import JSON & upload foto
+  // Form edit detail pasangan / keluarga inti
+  const [draftName, setDraftName] = useState('');
+  const [draftBirthYear, setDraftBirthYear] = useState('');
+  const [draftDeathYear, setDraftDeathYear] = useState('');
+  const [draftNotes, setDraftNotes] = useState('');
+  const [draftMarriageYear, setDraftMarriageYear] = useState('');
+  const [draftResidence, setDraftResidence] = useState('');
+
+  // Hidden file inputs
   const importJsonInputRef = useRef<HTMLInputElement | null>(null);
   const bgPhotoInputRef = useRef<HTMLInputElement | null>(null);
   const profilePhotoInputRef = useRef<HTMLInputElement | null>(null);
   const [activePhotoPersonId, setActivePhotoPersonId] = useState<string | null>(null);
+
+  const isAppAdmin = isAppAdminUser(currentUser);
+  const familyAdmin = workspace?.familyAdmin ?? null;
+  const isFamilyAdmin = Boolean(familyAdmin);
+  const isBookOwner = Boolean(
+    currentUser && activeCloudBook && activeCloudBook.ownerUid === currentUser.uid
+  );
+  const isBookContributor = Boolean(
+    currentUser &&
+      activeCloudBook &&
+      !isBookOwner &&
+      workspace?.memberships.some((m) => m.bookId === activeCloudBook.id)
+  );
+  const canEditCurrentBook = !activeCloudBook || isBookOwner || isBookContributor || isAppAdmin;
+
+  const applyBookToStage = useCallback((nextBook: FamilyBookData, cloudRecord: CloudBookRecord | null) => {
+    setBook(nextBook);
+    setActiveCloudBook(cloudRecord);
+    setHasUnsavedCloudChanges(false);
+    setHistoryStack([]);
+    setEditingCoupleSide(null);
+    setEditingChildId(null);
+    const firstId =
+      nextBook.rootFamilyId && nextBook.families[nextBook.rootFamilyId]
+        ? nextBook.rootFamilyId
+        : Object.keys(nextBook.families)[0] || 'fam-1';
+    setCurrentFamilyId(firstId);
+  }, []);
+
+  const refreshWorkspace = useCallback(
+    async (user: User, autoSelectBook = false) => {
+      setIsWorkspaceBusy(true);
+      try {
+        await syncUserProfile(user);
+        const snap = await fetchWorkspaceSnapshot(user);
+        setWorkspace(snap);
+
+        if (autoSelectBook) {
+          if (snap.ownBook) {
+            applyBookToStage(snap.ownBook, snap.ownBook);
+            setStatusMessage(`Buku Anda: ${snap.ownBook.bookTitle}`);
+          } else if (snap.memberships.length > 0) {
+            const firstCollab = await loadBookById(snap.memberships[0].bookId);
+            if (firstCollab) {
+              applyBookToStage(firstCollab, firstCollab);
+              setStatusMessage(`Kolaborasi Anggota: ${firstCollab.bookTitle}`);
+            }
+          } else if (snap.familyAdmin && !snap.familyAdmin.bookId) {
+            setStatusMessage('Admin Keluarga Aktif · Belum membuat buku');
+          } else {
+            setStatusMessage('Terhubung · Mode Contoh Lokal');
+          }
+        }
+      } catch (err) {
+        setStatusMessage(err instanceof Error ? err.message : 'Gagal memuat profil akun.');
+      } finally {
+        setIsWorkspaceBusy(false);
+      }
+    },
+    [applyBookToStage]
+  );
+
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, (user) => {
+      setCurrentUser(user);
+      setAuthReady(true);
+      if (user) {
+        void refreshWorkspace(user, true);
+      } else {
+        setWorkspace(null);
+        setActiveView('book');
+        applyBookToStage(createInitialBookData(), null);
+        setStatusMessage('Mode Contoh Lokal');
+      }
+    });
+    return unsubscribe;
+  }, [applyBookToStage, refreshWorkspace]);
 
   const currentFamily: NuclearFamily | undefined = book.families[currentFamilyId];
   const husband: Person | undefined = currentFamily?.husbandId
@@ -74,10 +218,11 @@ export default function App() {
       .filter((p): p is Person => Boolean(p));
   }, [currentFamily, book.people]);
 
+  const treeAnalysis = useMemo(() => analyzeFamilyTree(book), [book]);
+  const currentFamilyGen = treeAnalysis.familyGeneration[currentFamilyId] || 1;
   const familyKeys = Object.keys(book.families);
   const currentPageIndex = Math.max(0, familyKeys.indexOf(currentFamilyId));
 
-  // Hasil pencarian nama anggota keluarga + halaman keluarga intinya
   const searchResults = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     if (!q) return [];
@@ -86,7 +231,6 @@ export default function App() {
       .filter((person) => person.name.toLowerCase().includes(q))
       .slice(0, 8)
       .map((person) => {
-        // Prioritas halaman keluarga inti milik orang tersebut, atau halaman orang tuanya
         const targetFamilyId =
           person.ownFamilyIds[0] ||
           person.parentFamilyId ||
@@ -102,9 +246,8 @@ export default function App() {
       });
   }, [searchQuery, book.people, book.families]);
 
-  // Muat gambar dari Google Drive ke cache objectUrl
   useEffect(() => {
-    if (!accessToken) return;
+    if (!driveAccessToken) return;
 
     const neededIds = new Set<string>();
     if (currentFamily?.backgroundPhotoId) neededIds.add(currentFamily.backgroundPhotoId);
@@ -116,20 +259,151 @@ export default function App() {
 
     neededIds.forEach((fileId) => {
       if (photoUrls[fileId]) return;
-      fetchDriveImageAsObjectUrl(accessToken, fileId)
+      fetchDriveImageAsObjectUrl(driveAccessToken, fileId)
         .then((objUrl) => {
           setPhotoUrls((prev) => ({ ...prev, [fileId]: objUrl }));
         })
         .catch(() => {
-          // Abaikan jika gagal memuat satu foto agar halaman tidak error
+          // Abaikan jika satu foto gagal dimuat
         });
     });
-  }, [accessToken, currentFamily, husband, wife, children, photoUrls]);
+  }, [driveAccessToken, currentFamily, husband, wife, children, photoUrls]);
+
+  const mutateBook = (updater: (prev: FamilyBookData) => FamilyBookData) => {
+    setBook((prev) => updater(prev));
+    if (activeCloudBook) {
+      setHasUnsavedCloudChanges(true);
+    }
+  };
+
+  const handleGoogleSignIn = async () => {
+    try {
+      setIsWorkspaceBusy(true);
+      await signInWithPopup(auth, googleProvider);
+    } catch (err) {
+      setStatusMessage(err instanceof Error ? err.message : 'Login Google dibatalkan.');
+    } finally {
+      setIsWorkspaceBusy(false);
+    }
+  };
+
+  const handleGoogleSignOut = async () => {
+    await signOut(auth);
+    setIsEditMode(false);
+    setDriveAccessToken(null);
+    setDriveFileId(null);
+    setPhotoUrls({});
+  };
+
+  const handleOpenCloudBook = async (bookId: string) => {
+    try {
+      setIsWorkspaceBusy(true);
+      const loaded = await loadBookById(bookId);
+      if (!loaded) {
+        setStatusMessage('Buku tidak ditemukan atau akses Anda telah dicabut.');
+        return;
+      }
+      applyBookToStage(loaded, loaded);
+      setActiveView('book');
+      setStatusMessage(`Membuka buku: ${loaded.bookTitle}`);
+    } catch (err) {
+      setStatusMessage(err instanceof Error ? err.message : 'Gagal membuka buku.');
+    } finally {
+      setIsWorkspaceBusy(false);
+    }
+  };
+
+  const handleSaveCloudBook = async () => {
+    if (!currentUser || !activeCloudBook) return;
+    try {
+      setIsWorkspaceBusy(true);
+      setStatusMessage('Menyimpan perubahan ke Cloud...');
+      await saveBookToCloud(currentUser, activeCloudBook.id, book, isBookOwner || isAppAdmin);
+      setHasUnsavedCloudChanges(false);
+      setStatusMessage('Perubahan tersimpan di Cloud');
+      await refreshWorkspace(currentUser, false);
+    } catch (err) {
+      setStatusMessage(err instanceof Error ? err.message : 'Gagal menyimpan ke Cloud.');
+    } finally {
+      setIsWorkspaceBusy(false);
+    }
+  };
+
+  const handleCreateRealBook = async (bookData: FamilyBookData) => {
+    if (!currentUser) return;
+    setIsWorkspaceBusy(true);
+    try {
+      const bookId = await createSingleFamilyBook(currentUser, bookData);
+      const created = await loadBookById(bookId);
+      await refreshWorkspace(currentUser, false);
+      if (created) {
+        applyBookToStage(created, created);
+      } else {
+        applyBookToStage(bookData, null);
+      }
+      setIsCreateBookOpen(false);
+      setActiveView('book');
+      setIsEditMode(true);
+      setStatusMessage(`Buku resmi "${bookData.bookTitle}" berhasil dibuat.`);
+    } finally {
+      setIsWorkspaceBusy(false);
+    }
+  };
+
+  const handleRedeemCbtCode = async (rawCode: string) => {
+    if (!currentUser) return;
+    setIsWorkspaceBusy(true);
+    try {
+      await redeemAccessCodeAsFamilyAdmin(currentUser, rawCode);
+      await refreshWorkspace(currentUser, false);
+      setIsRegisterAdminOpen(false);
+      setStatusMessage('Akun Admin Keluarga aktif! Silakan klik Buat Buku Silsilah Baru.');
+    } finally {
+      setIsWorkspaceBusy(false);
+    }
+  };
+
+  const handleSubmitAdminRequest = async (familyTitle: string, note: string) => {
+    if (!currentUser) return;
+    setIsWorkspaceBusy(true);
+    try {
+      await submitAdminRegistrationRequest(currentUser, familyTitle, note);
+      await refreshWorkspace(currentUser, false);
+    } finally {
+      setIsWorkspaceBusy(false);
+    }
+  };
+
+  const handleAddContributor = async (email: string, name: string) => {
+    if (!currentUser || !activeCloudBook) return;
+    setIsWorkspaceBusy(true);
+    try {
+      await addContributorToBook(currentUser, activeCloudBook, email, name);
+      await refreshWorkspace(currentUser, false);
+      setStatusMessage(`Anggota ${name} berhasil ditambahkan.`);
+    } finally {
+      setIsWorkspaceBusy(false);
+    }
+  };
+
+  const handleRemoveContributor = async (email: string) => {
+    if (!currentUser || !activeCloudBook) return;
+    setIsWorkspaceBusy(true);
+    try {
+      await removeContributorFromBook(activeCloudBook.id, email);
+      await refreshWorkspace(currentUser, false);
+      setStatusMessage(`Akses ${email} telah dihapus.`);
+    } finally {
+      setIsWorkspaceBusy(false);
+    }
+  };
 
   const goToFamily = (targetFamilyId: string) => {
     if (!book.families[targetFamilyId] || targetFamilyId === currentFamilyId) return;
     setHistoryStack((prev) => [...prev, currentFamilyId]);
     setCurrentFamilyId(targetFamilyId);
+    setEditingCoupleSide(null);
+    setEditingChildId(null);
     setSearchQuery('');
   };
 
@@ -138,6 +412,8 @@ export default function App() {
       const prevId = historyStack[historyStack.length - 1];
       setHistoryStack((prev) => prev.slice(0, -1));
       setCurrentFamilyId(prevId);
+      setEditingCoupleSide(null);
+      setEditingChildId(null);
       return;
     }
     if (currentPageIndex > 0) {
@@ -151,68 +427,60 @@ export default function App() {
     }
   };
 
+  // --- Google Drive Backup & Photo Sync ---
   const connectGoogleDrive = async (forceAccountSelect = false) => {
-    if (!CLIENT_ID) {
-      setStatusMessage('VITE_GOOGLE_CLIENT_ID belum diatur di .env / Vercel.');
+    if (!DEFAULT_GOOGLE_CLIENT_ID) {
+      setStatusMessage('VITE_GOOGLE_CLIENT_ID belum diatur.');
       return;
     }
     try {
-      setIsSyncing(true);
+      setIsDriveSyncing(true);
       setStatusMessage(
         forceAccountSelect
-          ? 'Membuka pilihan akun Google...'
+          ? 'Membuka pilihan akun Google Drive...'
           : 'Menghubungkan ke Google Drive...'
       );
-      const token = await requestGoogleDriveToken(CLIENT_ID, forceAccountSelect);
+      const token = await requestGoogleDriveToken(DEFAULT_GOOGLE_CLIENT_ID, forceAccountSelect);
       const driveFile = await findOrCreateBookInDrive(token, book);
-      setAccessToken(token);
+      setDriveAccessToken(token);
       setDriveFileId(driveFile.fileId);
-      setBook(driveFile.data);
-      const firstId =
-        driveFile.data.rootFamilyId && driveFile.data.families[driveFile.data.rootFamilyId]
-          ? driveFile.data.rootFamilyId
-          : Object.keys(driveFile.data.families)[0];
-      if (firstId) setCurrentFamilyId(firstId);
-      setStatusMessage(`Terhubung: ${driveFile.name}`);
+
+      // Jika sedang di mode lokal, langsung tampilkan isi Drive. Jika di buku Cloud, hanya tautkan Drive untuk backup/foto agar tidak menimpa data Cloud tanpa sengaja.
+      if (!activeCloudBook) {
+        applyBookToStage(driveFile.data, null);
+      }
+      setStatusMessage(`Drive terhubung: ${driveFile.name}`);
     } catch (err) {
       setStatusMessage(err instanceof Error ? err.message : 'Gagal terhubung ke Drive');
     } finally {
-      setIsSyncing(false);
+      setIsDriveSyncing(false);
     }
   };
 
-  const handleSwitchAccount = async () => {
-    setAccessToken(null);
+  const handleSwitchDriveAccount = async () => {
+    setDriveAccessToken(null);
     setDriveFileId(null);
     setPhotoUrls({});
     await connectGoogleDrive(true);
   };
 
-  const handleDisconnectLocalSession = () => {
-    setAccessToken(null);
-    setDriveFileId(null);
-    setPhotoUrls({});
-    setStatusMessage('Sesi Drive dilepas (Mode Lokal)');
-  };
-
   const handleSaveDrive = async () => {
-    if (!accessToken || !driveFileId) {
-      setStatusMessage('Hubungkan Google Drive dulu untuk menyimpan.');
+    if (!driveAccessToken || !driveFileId) {
+      setStatusMessage('Hubungkan Google Drive dulu untuk menyimpan backup.');
       return;
     }
     try {
-      setIsSyncing(true);
+      setIsDriveSyncing(true);
       setStatusMessage('Menyimpan ke Google Drive...');
-      await saveBookToDrive(accessToken, driveFileId, book);
+      await saveBookToDrive(driveAccessToken, driveFileId, book);
       setStatusMessage('Tersimpan ke Google Drive');
     } catch (err) {
-      setStatusMessage(err instanceof Error ? err.message : 'Gagal menyimpan');
+      setStatusMessage(err instanceof Error ? err.message : 'Gagal menyimpan ke Drive');
     } finally {
-      setIsSyncing(false);
+      setIsDriveSyncing(false);
     }
   };
 
-  // Export cadangan JSON ke perangkat
   const handleExportJson = () => {
     const blob = new Blob([JSON.stringify(book, null, 2)], {
       type: 'application/json',
@@ -226,7 +494,6 @@ export default function App() {
     setStatusMessage('File cadangan JSON berhasil diunduh.');
   };
 
-  // Import JSON (pemulihan saat data bermasalah atau pindah data)
   const handleImportJsonFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
@@ -254,33 +521,35 @@ export default function App() {
       setBook(parsed);
       setCurrentFamilyId(nextFamilyId);
       setHistoryStack([]);
-      setStatusMessage(`Data diimpor dari ${file.name}. Klik "Simpan Drive" untuk menyinkronkan.`);
+      if (activeCloudBook) {
+        setHasUnsavedCloudChanges(true);
+        setStatusMessage(`Data diimpor dari ${file.name}. Klik "Simpan Cloud" untuk menyimpan.`);
+      } else {
+        setStatusMessage(`Data lokal diimpor dari ${file.name}.`);
+      }
     } catch (err) {
-      setStatusMessage(
-        err instanceof Error ? err.message : 'Gagal mengimpor file JSON.'
-      );
+      setStatusMessage(err instanceof Error ? err.message : 'Gagal mengimpor file JSON.');
     }
   };
 
-  // Upload foto background halaman keluarga ke Drive
   const handleUploadBackgroundPhoto = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file || !currentFamily) return;
 
-    if (!accessToken) {
+    if (!driveAccessToken) {
       setStatusMessage('Hubungkan Google Drive terlebih dahulu untuk mengunggah foto.');
       return;
     }
 
     try {
-      setIsSyncing(true);
+      setIsDriveSyncing(true);
       setStatusMessage('Mengunggah foto background ke Google Drive...');
-      const fileId = await uploadPhotoToDrive(accessToken, file, `bg-${currentFamily.id}`);
+      const fileId = await uploadPhotoToDrive(driveAccessToken, file, `bg-${currentFamily.id}`);
       const previewUrl = URL.createObjectURL(file);
 
       setPhotoUrls((prev) => ({ ...prev, [fileId]: previewUrl }));
-      setBook((prev) => ({
+      mutateBook((prev) => ({
         ...prev,
         families: {
           ...prev.families,
@@ -290,15 +559,14 @@ export default function App() {
           },
         },
       }));
-      setStatusMessage('Foto background terunggah. Klik "Simpan Drive" untuk menyimpan data.');
+      setStatusMessage('Foto background terunggah. Jangan lupa simpan perubahan.');
     } catch (err) {
       setStatusMessage(err instanceof Error ? err.message : 'Gagal unggah foto background.');
     } finally {
-      setIsSyncing(false);
+      setIsDriveSyncing(false);
     }
   };
 
-  // Upload foto profil anggota keluarga ke Drive
   const handleUploadProfilePhoto = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
@@ -306,19 +574,19 @@ export default function App() {
     setActivePhotoPersonId(null);
 
     if (!file || !personId || !book.people[personId]) return;
-    if (!accessToken) {
+    if (!driveAccessToken) {
       setStatusMessage('Hubungkan Google Drive terlebih dahulu untuk mengunggah foto profil.');
       return;
     }
 
     try {
-      setIsSyncing(true);
+      setIsDriveSyncing(true);
       setStatusMessage('Mengunggah foto profil ke Google Drive...');
-      const fileId = await uploadPhotoToDrive(accessToken, file, `profil-${personId}`);
+      const fileId = await uploadPhotoToDrive(driveAccessToken, file, `profil-${personId}`);
       const previewUrl = URL.createObjectURL(file);
 
       setPhotoUrls((prev) => ({ ...prev, [fileId]: previewUrl }));
-      setBook((prev) => ({
+      mutateBook((prev) => ({
         ...prev,
         people: {
           ...prev.people,
@@ -328,17 +596,107 @@ export default function App() {
           },
         },
       }));
-      setStatusMessage('Foto profil terunggah. Klik "Simpan Drive" untuk menyimpan data.');
+      setStatusMessage('Foto profil terunggah. Jangan lupa simpan perubahan.');
     } catch (err) {
       setStatusMessage(err instanceof Error ? err.message : 'Gagal unggah foto profil.');
     } finally {
-      setIsSyncing(false);
+      setIsDriveSyncing(false);
     }
   };
 
   const triggerProfilePhotoUpload = (personId: string) => {
     setActivePhotoPersonId(personId);
     profilePhotoInputRef.current?.click();
+  };
+
+  // --- In-Book Family & Person Editing ---
+  const openCoupleEditor = (side: 'husband' | 'wife' | 'family') => {
+    if (!currentFamily) return;
+    setEditingCoupleSide(side);
+    setEditingChildId(null);
+    if (side === 'family') {
+      setDraftMarriageYear(currentFamily.marriageYear || '');
+      setDraftResidence(currentFamily.residence || '');
+      setDraftNotes(currentFamily.notes || '');
+      return;
+    }
+    const targetPerson = side === 'husband' ? husband : wife;
+    setDraftName(targetPerson?.name || '');
+    setDraftBirthYear(targetPerson?.birthYear || '');
+    setDraftDeathYear(targetPerson?.deathYear || '');
+    setDraftNotes(targetPerson?.notes || '');
+  };
+
+  const handleSaveCoupleEdit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!currentFamily || !editingCoupleSide) return;
+
+    if (editingCoupleSide === 'family') {
+      mutateBook((prev) => ({
+        ...prev,
+        families: {
+          ...prev.families,
+          [currentFamily.id]: {
+            ...currentFamily,
+            marriageYear: draftMarriageYear.trim() || undefined,
+            residence: draftResidence.trim() || undefined,
+            notes: draftNotes.trim() || undefined,
+          },
+        },
+      }));
+      setEditingCoupleSide(null);
+      return;
+    }
+
+    const existingId =
+      editingCoupleSide === 'husband' ? currentFamily.husbandId : currentFamily.wifeId;
+    const cleanName = draftName.trim();
+    if (!cleanName) return;
+
+    if (existingId && book.people[existingId]) {
+      mutateBook((prev) => ({
+        ...prev,
+        people: {
+          ...prev.people,
+          [existingId]: {
+            ...prev.people[existingId],
+            name: cleanName,
+            birthYear: draftBirthYear.trim() || undefined,
+            deathYear: draftDeathYear.trim() || undefined,
+            notes: draftNotes.trim() || undefined,
+          },
+        },
+      }));
+    } else {
+      const newPersonId = `p-${Date.now()}`;
+      const newPerson: Person = {
+        id: newPersonId,
+        name: cleanName,
+        gender: editingCoupleSide === 'husband' ? 'M' : 'F',
+        birthYear: draftBirthYear.trim() || undefined,
+        deathYear: draftDeathYear.trim() || undefined,
+        notes: draftNotes.trim() || undefined,
+        parentFamilyId: null,
+        ownFamilyIds: [currentFamily.id],
+      };
+      mutateBook((prev) => ({
+        ...prev,
+        people: {
+          ...prev.people,
+          [newPersonId]: newPerson,
+        },
+        families: {
+          ...prev.families,
+          [currentFamily.id]: {
+            ...currentFamily,
+            husbandId: editingCoupleSide === 'husband' ? newPersonId : currentFamily.husbandId,
+            wifeId: editingCoupleSide === 'wife' ? newPersonId : currentFamily.wifeId,
+          },
+        },
+      }));
+    }
+
+    setEditingCoupleSide(null);
   };
 
   const handleAddChild = (e: React.FormEvent) => {
@@ -355,7 +713,7 @@ export default function App() {
       ownFamilyIds: [],
     };
 
-    setBook((prev) => ({
+    mutateBook((prev) => ({
       ...prev,
       people: {
         ...prev.people,
@@ -374,6 +732,34 @@ export default function App() {
     setNewChildBirthYear('');
   };
 
+  const openChildEditor = (child: Person) => {
+    setEditingCoupleSide(null);
+    setEditingChildId(child.id);
+    setDraftName(child.name);
+    setDraftBirthYear(child.birthYear || '');
+    setDraftDeathYear(child.deathYear || '');
+    setDraftNotes(child.notes || '');
+  };
+
+  const handleSaveChildEdit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingChildId || !book.people[editingChildId] || !draftName.trim()) return;
+    mutateBook((prev) => ({
+      ...prev,
+      people: {
+        ...prev.people,
+        [editingChildId]: {
+          ...prev.people[editingChildId],
+          name: draftName.trim(),
+          birthYear: draftBirthYear.trim() || undefined,
+          deathYear: draftDeathYear.trim() || undefined,
+          notes: draftNotes.trim() || undefined,
+        },
+      },
+    }));
+    setEditingChildId(null);
+  };
+
   const handleCreateChildFamilyPage = (child: Person) => {
     const newFamId = `fam-${Date.now()}`;
     const newFamily: NuclearFamily = {
@@ -383,7 +769,7 @@ export default function App() {
       childrenIds: [],
     };
 
-    setBook((prev) => ({
+    mutateBook((prev) => ({
       ...prev,
       people: {
         ...prev.people,
@@ -405,8 +791,18 @@ export default function App() {
     ? photoUrls[currentFamily.backgroundPhotoId]
     : undefined;
 
+  const userRoleLabel = !currentUser
+    ? 'Tamu (Mode Lokal)'
+    : isAppAdmin
+      ? 'Admin Aplikasi'
+      : isFamilyAdmin
+        ? 'Admin Keluarga'
+        : workspace?.memberships.length
+          ? 'Anggota Kolaborator (Non-Admin)'
+          : 'Pengguna Baru (Belum Terdaftar)';
+
   return (
-    <div className="min-h-screen bg-stone-100 text-stone-800 flex flex-col">
+    <div className="min-h-screen bg-[#f7f4ee] text-stone-900 flex flex-col">
       {/* Input File Tersembunyi */}
       <input
         ref={importJsonInputRef}
@@ -430,428 +826,1201 @@ export default function App() {
         className="hidden"
       />
 
-      {/* Top Bar */}
-      <header className="bg-amber-950 text-amber-50 px-4 py-3 shadow-md">
-        <div className="max-w-6xl mx-auto flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <BookOpen className="w-6 h-6 text-amber-300" />
-            <div>
-              <h1 className="font-serif text-lg font-bold leading-tight">{book.bookTitle}</h1>
-              <p className="text-xs text-amber-200/80 flex items-center gap-1.5">
-                <Cloud className="w-3.5 h-3.5" /> {statusMessage}
-              </p>
-            </div>
-          </div>
+      {/* Modals */}
+      <FamilyAdminRegisterModal
+        isOpen={isRegisterAdminOpen}
+        isBusy={isWorkspaceBusy}
+        existingRequest={workspace?.adminRequest ?? null}
+        onClose={() => setIsRegisterAdminOpen(false)}
+        onRedeemCode={handleRedeemCbtCode}
+        onSubmitRequest={handleSubmitAdminRequest}
+      />
 
-          <div className="flex flex-wrap items-center gap-2">
+      <CreateBookModal
+        isOpen={isCreateBookOpen}
+        isSubmitting={isWorkspaceBusy}
+        onClose={() => setIsCreateBookOpen(false)}
+        onCreateBook={handleCreateRealBook}
+      />
+
+      {activeCloudBook && (
+        <ContributorsModal
+          isOpen={isContributorsOpen}
+          bookTitle={activeCloudBook.bookTitle}
+          members={workspace?.ownBookMembers || []}
+          isBusy={isWorkspaceBusy}
+          onClose={() => setIsContributorsOpen(false)}
+          onAddMember={handleAddContributor}
+          onRemoveMember={handleRemoveContributor}
+        />
+      )}
+
+      {/* Top Bar: 3-Zone Editorial Contract */}
+      <header className="bg-[#fbf9f5] border-b border-stone-300 px-6 py-3.5">
+        <div className="max-w-7xl mx-auto flex items-center justify-between gap-8">
+          <button
+            type="button"
+            onClick={() => setActiveView('book')}
+            className="font-serif text-xl font-semibold tracking-tight text-stone-900 whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            Buku Silsilah
+          </button>
+
+          <nav className="flex items-center gap-6 text-sm font-medium text-stone-600 overflow-x-auto">
             <button
-              onClick={() => connectGoogleDrive(false)}
-              disabled={isSyncing}
-              className="px-3 py-1.5 rounded-lg bg-amber-700 hover:bg-amber-600 text-xs font-medium transition cursor-pointer disabled:opacity-50"
+              type="button"
+              onClick={() => setActiveView('book')}
+              className={`py-1 border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                activeView === 'book'
+                  ? 'border-[#78350f] text-stone-900'
+                  : 'border-transparent hover:text-stone-900'
+              }`}
             >
-              {accessToken ? 'Drive Terhubung' : 'Hubungkan Drive'}
+              Halaman Buku
             </button>
-
             <button
-              onClick={handleSwitchAccount}
-              disabled={isSyncing}
-              className="px-3 py-1.5 rounded-lg bg-amber-900 hover:bg-amber-800 border border-amber-700 text-xs font-medium flex items-center gap-1 transition cursor-pointer disabled:opacity-50"
-              title="Ganti akun Google Drive"
+              type="button"
+              onClick={() => setActiveView('diagram')}
+              className={`py-1 border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                activeView === 'diagram'
+                  ? 'border-[#78350f] text-stone-900'
+                  : 'border-transparent hover:text-stone-900'
+              }`}
             >
-              <RefreshCw className="w-3.5 h-3.5" /> Ganti Akun
+              Bagan Struktur
             </button>
-
-            {accessToken && (
-              <>
-                <button
-                  onClick={handleSaveDrive}
-                  disabled={isSyncing}
-                  className="px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-xs font-medium flex items-center gap-1 transition cursor-pointer disabled:opacity-50"
-                >
-                  <Save className="w-3.5 h-3.5" /> Simpan Drive
-                </button>
-                <button
-                  onClick={handleDisconnectLocalSession}
-                  className="px-2.5 py-1.5 rounded-lg bg-stone-800 hover:bg-stone-700 text-xs font-medium flex items-center gap-1 transition cursor-pointer"
-                  title="Lepas sesi Drive"
-                >
-                  <LogOut className="w-3.5 h-3.5" />
-                </button>
-              </>
+            <button
+              type="button"
+              onClick={() => setActiveView('books')}
+              className={`py-1 border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                activeView === 'books'
+                  ? 'border-[#78350f] text-stone-900'
+                  : 'border-transparent hover:text-stone-900'
+              }`}
+            >
+              Daftar Buku
+            </button>
+            {isAppAdmin && (
+              <button
+                type="button"
+                onClick={() => setActiveView('admin')}
+                className={`py-1 border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  activeView === 'admin'
+                    ? 'border-[#78350f] text-stone-900'
+                    : 'border-transparent hover:text-stone-900'
+                }`}
+              >
+                Panel Admin
+              </button>
             )}
+          </nav>
 
-            <button
-              onClick={handleExportJson}
-              className="px-3 py-1.5 rounded-lg bg-stone-800 hover:bg-stone-700 text-xs font-medium flex items-center gap-1 transition cursor-pointer"
-            >
-              <Download className="w-3.5 h-3.5" /> Export JSON
-            </button>
-
-            <button
-              onClick={() => importJsonInputRef.current?.click()}
-              className="px-3 py-1.5 rounded-lg bg-stone-800 hover:bg-stone-700 text-xs font-medium flex items-center gap-1 transition cursor-pointer"
-            >
-              <Upload className="w-3.5 h-3.5" /> Import JSON
-            </button>
-
-            <button
-              onClick={() => setIsEditMode((v) => !v)}
-              className="px-3 py-1.5 rounded-lg bg-amber-900 hover:bg-amber-800 border border-amber-700 text-xs font-medium flex items-center gap-1 transition cursor-pointer"
-            >
-              {isEditMode ? (
-                <>
-                  <Eye className="w-3.5 h-3.5" /> Mode Baca
-                </>
-              ) : (
-                <>
-                  <Edit3 className="w-3.5 h-3.5" /> Mode Edit
-                </>
-              )}
-            </button>
+          <div className="flex items-center gap-3 shrink-0">
+            {!authReady ? (
+              <span className="text-xs text-stone-500 whitespace-nowrap">Memuat...</span>
+            ) : currentUser ? (
+              <button
+                type="button"
+                onClick={() => void handleGoogleSignOut()}
+                className="px-4 py-2 rounded-lg border border-stone-300 bg-white hover:bg-stone-100 text-stone-800 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <LogOut className="w-3.5 h-3.5" /> Keluar
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => void handleGoogleSignIn()}
+                disabled={isWorkspaceBusy}
+                className="px-4 py-2 rounded-lg bg-stone-900 hover:bg-stone-800 text-stone-50 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
+              >
+                <LogIn className="w-3.5 h-3.5" /> Masuk Google
+              </button>
+            )}
           </div>
         </div>
       </header>
 
-      {/* Main Book Spread */}
-      <main className="flex-1 max-w-6xl w-full mx-auto p-4 md:p-6 flex flex-col justify-between gap-4">
-        {/* Baris Navigasi Halaman & Pencarian Nama Anggota Keluarga */}
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 bg-white/90 border border-stone-200 rounded-xl px-4 py-2.5 text-sm">
-          <div className="flex flex-wrap items-center gap-3">
-            <span className="flex items-center gap-1.5 font-medium">
-              <Home className="w-4 h-4 text-amber-800" />
-              Halaman {currentPageIndex + 1} dari {familyKeys.length}
-            </span>
+      {/* Workspace Identity & Role Action Strip */}
+      <div className="bg-[#f2ede3] border-b border-stone-300/80 px-6 py-3">
+        <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-4">
+          <div className="flex flex-wrap items-center gap-2 text-xs text-stone-600">
+            <span className="font-semibold text-stone-900">{userRoleLabel}</span>
+            {currentUser?.email && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span>{currentUser.email}</span>
+              </>
+            )}
+            <span aria-hidden="true">·</span>
+            <span>{statusMessage}</span>
+          </div>
 
-            <select
-              value={currentFamilyId}
-              onChange={(e) => goToFamily(e.target.value)}
-              className="border border-stone-300 rounded-lg px-2.5 py-1 text-xs bg-white"
-            >
-              {Object.values(book.families).map((fam, idx) => {
-                const h = fam.husbandId ? book.people[fam.husbandId]?.name : '—';
-                const w = fam.wifeId ? book.people[fam.wifeId]?.name : '—';
-                return (
-                  <option key={fam.id} value={fam.id}>
-                    Hal {idx + 1}: {h} &amp; {w}
-                  </option>
-                );
-              })}
-            </select>
-
-            {isEditMode && (
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Untuk user login yang belum Admin Keluarga (termasuk Anggota Kolaborator) */}
+            {currentUser && !isFamilyAdmin && !isAppAdmin && (
               <button
                 type="button"
-                onClick={() => bgPhotoInputRef.current?.click()}
-                className="px-2.5 py-1 rounded-lg border border-amber-800/40 bg-amber-50 hover:bg-amber-100 text-amber-950 text-xs font-medium flex items-center gap-1 cursor-pointer"
+                onClick={() => setIsRegisterAdminOpen(true)}
+                className="px-3.5 py-1.5 rounded-lg bg-[#78350f] hover:bg-[#5f2a0c] text-amber-50 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
               >
-                <ImagePlus className="w-3.5 h-3.5" /> Upload Background Halaman
+                <KeyRound className="w-3.5 h-3.5" /> Daftar Admin Keluarga
+              </button>
+            )}
+
+            {/* Jika Admin Aplikasi ingin punya buku sendiri juga */}
+            {currentUser && isAppAdmin && !isFamilyAdmin && (
+              <button
+                type="button"
+                disabled={isWorkspaceBusy}
+                onClick={async () => {
+                  await activateAppAdminAsFamilyAdmin(currentUser);
+                  await refreshWorkspace(currentUser, false);
+                  setIsCreateBookOpen(true);
+                }}
+                className="px-3.5 py-1.5 rounded-lg bg-[#78350f] hover:bg-[#5f2a0c] text-amber-50 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
+              >
+                <BookPlus className="w-3.5 h-3.5" /> Buat Buku Silsilah Baru
+              </button>
+            )}
+
+            {/* Admin Keluarga yang belum membuat 1 bukunya */}
+            {currentUser && isFamilyAdmin && !familyAdmin?.bookId && (
+              <button
+                type="button"
+                onClick={() => setIsCreateBookOpen(true)}
+                className="px-4 py-1.5 rounded-lg bg-[#78350f] hover:bg-[#5f2a0c] text-amber-50 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <BookPlus className="w-3.5 h-3.5" /> Buat Buku Silsilah Baru
+              </button>
+            )}
+
+            {/* Admin Keluarga yang sudah punya 1 buku */}
+            {currentUser && isFamilyAdmin && familyAdmin?.bookId && (
+              <>
+                <span className="text-xs text-stone-600 px-2">Kuota Buku: 1 / 1</span>
+                {isBookOwner && (
+                  <button
+                    type="button"
+                    onClick={() => setIsContributorsOpen(true)}
+                    className="px-3 py-1.5 rounded-lg border border-stone-300 bg-white hover:bg-stone-100 text-stone-800 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    <Users className="w-3.5 h-3.5" /> Anggota Tim ({workspace?.ownBookMembers.length || 0})
+                  </button>
+                )}
+              </>
+            )}
+
+            {/* Tombol Simpan Cloud saat membuka Buku Cloud */}
+            {currentUser && activeCloudBook && canEditCurrentBook && (
+              <button
+                type="button"
+                disabled={isWorkspaceBusy}
+                onClick={() => void handleSaveCloudBook()}
+                className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0 ${
+                  hasUnsavedCloudChanges
+                    ? 'bg-[#14532d] hover:bg-emerald-900 text-white'
+                    : 'border border-stone-300 bg-white hover:bg-stone-100 text-stone-800'
+                }`}
+              >
+                <Save className="w-3.5 h-3.5" />
+                {hasUnsavedCloudChanges ? 'Simpan Perubahan Cloud *' : 'Simpan Cloud'}
               </button>
             )}
           </div>
+        </div>
+      </div>
 
-          {/* Kotak Pencarian Nama */}
-          <div className="relative w-full md:w-72">
-            <div className="relative">
-              <Search className="w-4 h-4 text-stone-400 absolute left-3 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Cari nama anggota keluarga..."
-                className="w-full pl-9 pr-3 py-1.5 rounded-lg border border-stone-300 text-xs bg-white focus:outline-none focus:border-amber-700"
-              />
+      {/* Main Content */}
+      <main className="flex-1 max-w-7xl w-full mx-auto p-4 md:p-8">
+        {activeView === 'admin' && isAppAdmin && workspace?.appAdminData ? (
+          <AppAdminPanel
+            requests={workspace.appAdminData.requests}
+            familyAdmins={workspace.appAdminData.familyAdmins}
+            codes={workspace.appAdminData.codes}
+            books={workspace.appAdminData.books}
+            isBusy={isWorkspaceBusy}
+            onRefresh={async () => {
+              if (currentUser) await refreshWorkspace(currentUser, false);
+            }}
+            onApproveRequest={async (req: AdminRequestRecord) => {
+              if (!currentUser) return;
+              setIsWorkspaceBusy(true);
+              try {
+                await approveAdminRequestByAppAdmin(currentUser, req);
+                await refreshWorkspace(currentUser, false);
+              } finally {
+                setIsWorkspaceBusy(false);
+              }
+            }}
+            onRejectRequest={async (req: AdminRequestRecord) => {
+              if (!currentUser) return;
+              setIsWorkspaceBusy(true);
+              try {
+                await rejectAdminRequestByAppAdmin(currentUser, req);
+                await refreshWorkspace(currentUser, false);
+              } finally {
+                setIsWorkspaceBusy(false);
+              }
+            }}
+            onCreateCode={async (rawCode: string, label: string, maxUses: number) => {
+              if (!currentUser) return;
+              setIsWorkspaceBusy(true);
+              try {
+                await createCbtAccessCodeByAppAdmin(currentUser, rawCode, label, maxUses);
+                await refreshWorkspace(currentUser, false);
+              } finally {
+                setIsWorkspaceBusy(false);
+              }
+            }}
+            onToggleCode={async (code: AdminCodeRecord, nextActive: boolean) => {
+              if (!currentUser) return;
+              setIsWorkspaceBusy(true);
+              try {
+                await toggleCbtAccessCodeByAppAdmin(code, nextActive);
+                await refreshWorkspace(currentUser, false);
+              } finally {
+                setIsWorkspaceBusy(false);
+              }
+            }}
+            onDeleteCode={async (codeHash: string) => {
+              if (!currentUser) return;
+              setIsWorkspaceBusy(true);
+              try {
+                await deleteCbtAccessCodeByAppAdmin(codeHash);
+                await refreshWorkspace(currentUser, false);
+              } finally {
+                setIsWorkspaceBusy(false);
+              }
+            }}
+            onOpenBook={handleOpenCloudBook}
+          />
+        ) : activeView === 'books' ? (
+          <div className="space-y-8">
+            <div className="border-b border-stone-300 pb-5 flex flex-wrap items-end justify-between gap-4">
+              <div>
+                <p className="text-xs uppercase tracking-widest text-stone-500">
+                  Perpustakaan Silsilah
+                </p>
+                <h2 className="font-serif text-3xl font-semibold text-stone-900 mt-1">
+                  Daftar Buku Keluarga & Akses Akun
+                </h2>
+              </div>
+              {!currentUser && (
+                <button
+                  type="button"
+                  onClick={() => void handleGoogleSignIn()}
+                  className="px-4 py-2.5 rounded-lg bg-stone-900 hover:bg-stone-800 text-stone-50 text-xs font-semibold inline-flex items-center gap-2 cursor-pointer whitespace-nowrap"
+                >
+                  <LogIn className="w-4 h-4" /> Masuk Google untuk Membuat / Mengisi Buku
+                </button>
+              )}
             </div>
 
-            {searchResults.length > 0 && (
-              <div className="absolute right-0 mt-1 w-full bg-white border border-stone-200 rounded-xl shadow-lg z-30 py-1">
-                {searchResults.map(({ person, targetFamilyId }) => (
-                  <button
-                    key={person.id}
-                    type="button"
-                    disabled={!targetFamilyId}
-                    onClick={() => targetFamilyId && goToFamily(targetFamilyId)}
-                    className="w-full text-left px-3 py-2 hover:bg-amber-50 flex items-center justify-between text-xs disabled:opacity-40 cursor-pointer"
-                  >
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+              {/* Kartu 1: Buku Milik Sendiri (Admin Keluarga) */}
+              <section className="p-6 rounded-xl bg-[#fbf9f5] border border-stone-200 space-y-4">
+                <p className="text-xs uppercase tracking-widest text-stone-500">
+                  Buku Saya (Admin Keluarga)
+                </p>
+                {!currentUser ? (
+                  <>
+                    <h3 className="font-serif text-xl font-semibold text-stone-900">
+                      Masuk sebagai Admin Keluarga
+                    </h3>
+                    <p className="text-sm text-stone-600 leading-relaxed">
+                      Login dengan akun Google Anda, lalu aktifkan sebagai Admin Keluarga melalui{' '}
+                      <strong>Password / Kode CBT</strong> atau persetujuan{' '}
+                      <strong>{APP_ADMIN_EMAIL}</strong> untuk membuat 1 buku silsilah keluarga.
+                    </p>
+                  </>
+                ) : workspace?.ownBook ? (
+                  <div className="space-y-4">
                     <div>
-                      <p className="font-semibold text-stone-900">{person.name}</p>
-                      <p className="text-[11px] text-stone-500">
-                        {person.birthYear ? `Lahir ${person.birthYear}` : 'Anggota Keluarga'}
+                      <h3 className="font-serif text-2xl font-semibold text-stone-900">
+                        {workspace.ownBook.bookTitle}
+                      </h3>
+                      <p className="text-xs text-stone-500 mt-1">
+                        {Object.keys(workspace.ownBook.people).length} anggota ·{' '}
+                        {Object.keys(workspace.ownBook.families).length} halaman keluarga ·{' '}
+                        {workspace.ownBookMembers.length} anggota pembantu
                       </p>
                     </div>
-                    <span className="text-amber-800 font-medium">Buka →</span>
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-        </div>
+                    <div className="flex flex-wrap gap-2.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (workspace.ownBook) {
+                            applyBookToStage(workspace.ownBook, workspace.ownBook);
+                            setActiveView('book');
+                          }
+                        }}
+                        className="px-4 py-2 rounded-lg bg-[#78350f] hover:bg-[#5f2a0c] text-amber-50 text-xs font-semibold cursor-pointer whitespace-nowrap"
+                      >
+                        Buka Buku Saya
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (workspace.ownBook) {
+                            applyBookToStage(workspace.ownBook, workspace.ownBook);
+                            setIsContributorsOpen(true);
+                          }
+                        }}
+                        className="px-4 py-2 rounded-lg border border-stone-300 bg-white hover:bg-stone-100 text-stone-800 text-xs font-medium cursor-pointer whitespace-nowrap"
+                      >
+                        Kelola Anggota Tim
+                      </button>
+                    </div>
+                    <p className="text-[11px] text-stone-500">
+                      Aturan aktif: 1 akun Admin Keluarga maksimal memiliki 1 buku silsilah.
+                    </p>
+                  </div>
+                ) : isFamilyAdmin ? (
+                  <div className="space-y-4">
+                    <h3 className="font-serif text-xl font-semibold text-stone-900">
+                      Akun Anda Siap Membuat Buku Silsilah
+                    </h3>
+                    <p className="text-sm text-stone-600">
+                      Anda telah disetujui sebagai Admin Keluarga dan belum menggunakan jatah 1 buku
+                      Anda.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setIsCreateBookOpen(true)}
+                      className="px-5 py-2.5 rounded-lg bg-[#78350f] hover:bg-[#5f2a0c] text-amber-50 text-xs font-semibold inline-flex items-center gap-2 cursor-pointer whitespace-nowrap"
+                    >
+                      <BookPlus className="w-4 h-4" /> Buat Buku Silsilah Baru
+                    </button>
+                  </div>
+                ) : (
+                  <div className="space-y-4">
+                    <h3 className="font-serif text-xl font-semibold text-stone-900">
+                      Belum Terdaftar sebagai Admin Keluarga
+                    </h3>
+                    <p className="text-sm text-stone-600 leading-relaxed">
+                      Walaupun Anda sudah terdaftar sebagai Anggota pada buku keluarga lain, Anda
+                      belum bisa membuat buku baru sebelum mendaftar sebagai Admin Keluarga.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setIsRegisterAdminOpen(true)}
+                      className="px-4 py-2.5 rounded-lg bg-[#78350f] hover:bg-[#5f2a0c] text-amber-50 text-xs font-semibold inline-flex items-center gap-2 cursor-pointer whitespace-nowrap"
+                    >
+                      <KeyRound className="w-4 h-4" /> Daftar Admin Keluarga
+                    </button>
+                  </div>
+                )}
+              </section>
 
-        {/* Dua Halaman Buku dengan Foto Background Opsional */}
-        {currentFamily ? (
-          <div className="relative grid grid-cols-1 lg:grid-cols-2 bg-[#fdfbf7] border border-amber-900/20 rounded-2xl shadow-xl overflow-hidden">
-            {bgImageUrl && (
-              <div
-                className="pointer-events-none absolute inset-0 bg-cover bg-center opacity-15"
-                style={{ backgroundImage: `url(${bgImageUrl})` }}
-              />
-            )}
-
-            {/* Halaman Kiri: Keluarga Inti */}
-            <section className="relative z-10 p-6 md:p-8 border-b lg:border-b-0 lg:border-r border-amber-900/15 flex flex-col justify-between">
-              <div>
-                <div className="flex items-center justify-between text-xs uppercase tracking-wider text-amber-800/80 mb-4">
-                  <span className="flex items-center gap-1.5 font-semibold">
-                    <Heart className="w-3.5 h-3.5" /> Keluarga Inti
-                  </span>
-                  {currentFamily.marriageYear && <span>Menikah {currentFamily.marriageYear}</span>}
+              {/* Kartu 2: Buku Kolaborasi (Sebagai Anggota) + Mode Contoh */}
+              <section className="p-6 rounded-xl bg-[#fbf9f5] border border-stone-200 space-y-5">
+                <div>
+                  <p className="text-xs uppercase tracking-widest text-stone-500">
+                    Buku Kolaborasi (Peran Anggota)
+                  </p>
+                  <h3 className="font-serif text-xl font-semibold text-stone-900 mt-1">
+                    Buku yang Anda Bantu Isi
+                  </h3>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mb-6">
-                  {[husband, wife].map((person, idx) => {
-                    const pImg = person?.photoId ? photoUrls[person.photoId] : undefined;
-                    return (
-                      <div
-                        key={person?.id ?? `empty-${idx}`}
-                        className="p-4 rounded-xl bg-amber-50/85 backdrop-blur-[1px] border border-amber-900/10"
+                {!currentUser ? (
+                  <p className="text-sm text-stone-600">
+                    Masuk dengan akun Google yang didaftarkan oleh Admin Keluarga Anda untuk melihat
+                    daftar buku kolaborasi.
+                  </p>
+                ) : workspace?.memberships.length ? (
+                  <ul className="divide-y divide-stone-200 border border-stone-200 rounded-lg bg-white">
+                    {workspace.memberships.map((m) => (
+                      <li
+                        key={m.id}
+                        className="p-4 flex items-center justify-between gap-3 text-xs"
                       >
-                        <div className="flex items-center gap-3">
-                          <div className="w-12 h-12 rounded-full bg-amber-200/70 border border-amber-900/15 overflow-hidden shrink-0 flex items-center justify-center text-xs font-bold text-amber-950">
-                            {pImg ? (
-                              <img
-                                src={pImg}
-                                alt={person?.name || 'Foto'}
-                                className="w-full h-full object-cover"
-                              />
-                            ) : (
-                              <span>{person?.name?.[0] || '?'}</span>
-                            )}
-                          </div>
-
-                          <div className="min-w-0">
-                            <p className="text-[11px] font-semibold uppercase text-stone-400">
-                              {idx === 0 ? 'Suami / Ayah' : 'Istri / Ibu'}
-                            </p>
-                            {person ? (
-                              <h2 className="font-serif text-base font-bold text-stone-900 truncate">
-                                {person.name}
-                              </h2>
-                            ) : (
-                              <p className="text-xs text-stone-400 italic">Belum tercatat</p>
-                            )}
-                          </div>
+                        <div className="min-w-0">
+                          <p className="font-semibold text-stone-900 text-sm truncate">
+                            {m.bookTitle}
+                          </p>
+                          <p className="text-stone-500 mt-0.5 truncate">
+                            Admin Keluarga: {m.ownerName}
+                          </p>
                         </div>
+                        <button
+                          type="button"
+                          onClick={() => void handleOpenCloudBook(m.bookId)}
+                          className="px-3.5 py-2 rounded-lg bg-stone-900 hover:bg-stone-800 text-stone-50 font-medium cursor-pointer whitespace-nowrap shrink-0"
+                        >
+                          Buka & Bantu Isi
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="text-sm text-stone-500 py-4 border border-dashed border-stone-300 rounded-lg text-center">
+                    Belum ada Admin Keluarga yang menambahkan email Anda sebagai anggota pembantu.
+                  </p>
+                )}
 
-                        {person && (
-                          <>
-                            <p className="text-xs text-stone-500 mt-2">
-                              {person.birthYear
-                                ? `Lahir ${person.birthYear}`
-                                : 'Tahun lahir belum diisi'}
-                              {person.deathYear ? ` – Wafat ${person.deathYear}` : ''}
+                <div className="pt-4 border-t border-stone-200 flex items-center justify-between gap-3">
+                  <div>
+                    <p className="text-xs font-semibold text-stone-800">Buku Contoh Lokal</p>
+                    <p className="text-[11px] text-stone-500">
+                      Simulasi tampilan halaman buku tanpa mengubah data Cloud.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      applyBookToStage(createInitialBookData(), null);
+                      setActiveView('book');
+                      setStatusMessage('Mode Contoh Lokal');
+                    }}
+                    className="px-3.5 py-2 rounded-lg border border-stone-300 bg-white hover:bg-stone-100 text-xs font-medium cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    Buka Contoh
+                  </button>
+                </div>
+              </section>
+            </div>
+          </div>
+        ) : activeView === 'diagram' ? (
+          <FamilyTreeDiagram
+            bookTitle={book.bookTitle}
+            analysis={treeAnalysis}
+            photoUrls={photoUrls}
+            onOpenFamilyPage={(famId) => {
+              if (book.families[famId]) {
+                setCurrentFamilyId(famId);
+              }
+              setActiveView('book');
+            }}
+          />
+        ) : (
+          /* View: Halaman Buku Silsilah */
+          <div className="flex flex-col gap-5">
+            {/* Banner Ajakan Buat Buku jika Admin Keluarga belum membuat bukunya */}
+            {currentUser && isFamilyAdmin && !familyAdmin?.bookId && !activeCloudBook && (
+              <div className="p-5 rounded-xl bg-[#fbf9f5] border border-amber-900/25 flex flex-wrap items-center justify-between gap-4">
+                <div>
+                  <p className="text-xs uppercase tracking-widest text-[#78350f] font-semibold">
+                    Akun Admin Keluarga Aktif
+                  </p>
+                  <p className="font-serif text-lg font-semibold text-stone-900 mt-0.5">
+                    Saat ini Anda sedang melihat contoh lokal. Mulai buat buku keluarga Anda
+                    sendiri sekarang.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setIsCreateBookOpen(true)}
+                  className="px-5 py-2.5 rounded-lg bg-[#78350f] hover:bg-[#5f2a0c] text-amber-50 text-xs font-semibold inline-flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <BookPlus className="w-4 h-4" /> Buat Buku Silsilah Baru
+                </button>
+              </div>
+            )}
+
+            {/* Judul Buku Aktif + Toolbar Drive & Mode Edit */}
+            <div className="flex flex-wrap items-center justify-between gap-4 bg-[#fbf9f5] border border-stone-200 rounded-xl px-5 py-3.5">
+              <div className="flex items-center gap-3 min-w-0">
+                <BookOpen className="w-5 h-5 text-[#78350f] shrink-0" />
+                <div className="min-w-0">
+                  {isEditMode && (!activeCloudBook || isBookOwner || isAppAdmin) ? (
+                    <input
+                      type="text"
+                      value={book.bookTitle}
+                      onChange={(e) =>
+                        mutateBook((prev) => ({ ...prev, bookTitle: e.target.value }))
+                      }
+                      className="font-serif text-lg font-semibold text-stone-900 bg-white border border-stone-300 rounded-md px-2.5 py-0.5 w-full max-w-md focus:outline-none focus:border-amber-900"
+                    />
+                  ) : (
+                    <h1 className="font-serif text-lg font-semibold text-stone-900 truncate">
+                      {book.bookTitle}
+                    </h1>
+                  )}
+                  <p className="text-xs text-stone-500">
+                    {activeCloudBook
+                      ? `Buku Cloud · Pemilik: ${activeCloudBook.ownerName}`
+                      : 'Buku Contoh / Lokal'}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void connectGoogleDrive(false)}
+                  disabled={isDriveSyncing}
+                  className="px-3 py-1.5 rounded-lg border border-stone-300 bg-white hover:bg-stone-100 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                >
+                  <Cloud className="w-3.5 h-3.5 text-[#78350f]" />
+                  {driveAccessToken ? 'Drive Terhubung' : 'Hubungkan Drive'}
+                </button>
+
+                {driveAccessToken && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => void handleSwitchDriveAccount()}
+                      disabled={isDriveSyncing}
+                      className="px-3 py-1.5 rounded-lg border border-stone-300 bg-white hover:bg-stone-100 text-xs font-medium inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" /> Ganti Akun Drive
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleSaveDrive()}
+                      disabled={isDriveSyncing}
+                      className="px-3 py-1.5 rounded-lg bg-[#14532d] hover:bg-emerald-900 text-white text-xs font-medium inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                    >
+                      <Save className="w-3.5 h-3.5" /> Backup Drive
+                    </button>
+                  </>
+                )}
+
+                <button
+                  type="button"
+                  onClick={handleExportJson}
+                  className="px-3 py-1.5 rounded-lg border border-stone-300 bg-white hover:bg-stone-100 text-xs font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                >
+                  <Download className="w-3.5 h-3.5" /> Export JSON
+                </button>
+
+                {(!activeCloudBook || isBookOwner || isAppAdmin) && (
+                  <button
+                    type="button"
+                    onClick={() => importJsonInputRef.current?.click()}
+                    className="px-3 py-1.5 rounded-lg border border-stone-300 bg-white hover:bg-stone-100 text-xs font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                  >
+                    <Upload className="w-3.5 h-3.5" /> Import JSON
+                  </button>
+                )}
+
+                {canEditCurrentBook && (
+                  <button
+                    type="button"
+                    onClick={() => setIsEditMode((v) => !v)}
+                    className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
+                      isEditMode
+                        ? 'bg-stone-900 text-stone-50 hover:bg-stone-800'
+                        : 'bg-[#78350f] text-amber-50 hover:bg-[#5f2a0c]'
+                    }`}
+                  >
+                    {isEditMode ? (
+                      <>
+                        <Eye className="w-3.5 h-3.5" /> Mode Baca
+                      </>
+                    ) : (
+                      <>
+                        <Edit3 className="w-3.5 h-3.5" /> Mode Edit
+                      </>
+                    )}
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Baris Navigasi Halaman & Pencarian Nama */}
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 bg-[#fbf9f5] border border-stone-200 rounded-xl px-5 py-3 text-sm">
+              <div className="flex flex-wrap items-center gap-3">
+                <span className="flex items-center gap-1.5 font-medium text-stone-800 tabular-nums">
+                  <Home className="w-4 h-4 text-[#78350f]" />
+                  Halaman {currentPageIndex + 1} dari {familyKeys.length}
+                </span>
+
+                <select
+                  value={currentFamilyId}
+                  onChange={(e) => goToFamily(e.target.value)}
+                  className="border border-stone-300 rounded-lg px-2.5 py-1.5 text-xs bg-white focus:outline-none focus:border-amber-900"
+                >
+                  {Object.values(book.families).map((fam, idx) => {
+                    const h = fam.husbandId ? book.people[fam.husbandId]?.name : '—';
+                    const w = fam.wifeId ? book.people[fam.wifeId]?.name : '—';
+                    return (
+                      <option key={fam.id} value={fam.id}>
+                        Hal {idx + 1}: {h} &amp; {w}
+                      </option>
+                    );
+                  })}
+                </select>
+
+                {isEditMode && canEditCurrentBook && (
+                  <button
+                    type="button"
+                    onClick={() => bgPhotoInputRef.current?.click()}
+                    className="px-3 py-1.5 rounded-lg border border-stone-300 bg-white hover:bg-stone-100 text-stone-800 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                  >
+                    <ImagePlus className="w-3.5 h-3.5 text-[#78350f]" /> Upload Background Halaman
+                  </button>
+                )}
+              </div>
+
+              {/* Kotak Pencarian Nama */}
+              <div className="relative w-full md:w-72">
+                <div className="relative">
+                  <Search className="w-4 h-4 text-stone-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="Cari nama anggota keluarga..."
+                    className="w-full pl-9 pr-3 py-1.5 rounded-lg border border-stone-300 text-xs bg-white focus:outline-none focus:border-amber-900"
+                  />
+                </div>
+
+                {searchResults.length > 0 && (
+                  <div className="absolute right-0 mt-1 w-full bg-white border border-stone-200 rounded-xl shadow-lg z-30 py-1">
+                    {searchResults.map(({ person, targetFamilyId }) => {
+                      const kInfo = treeAnalysis.kinshipByPersonId[person.id];
+                      return (
+                        <button
+                          key={person.id}
+                          type="button"
+                          disabled={!targetFamilyId}
+                          onClick={() => targetFamilyId && goToFamily(targetFamilyId)}
+                          className="w-full text-left px-3 py-2 hover:bg-stone-100 flex items-center justify-between text-xs disabled:opacity-40 cursor-pointer"
+                        >
+                          <div className="min-w-0 pr-2">
+                            <p className="font-semibold text-stone-900 truncate">{person.name}</p>
+                            <p className="text-[11px] text-stone-500 truncate">
+                              {kInfo ? kInfo.shortRole : 'Anggota Keluarga'}
+                              {person.birthYear ? ` · Lahir ${person.birthYear}` : ''}
                             </p>
-                            {person.notes && (
-                              <p className="text-xs text-stone-600 mt-1.5 leading-relaxed">
-                                {person.notes}
+                          </div>
+                          <span className="text-[#78350f] font-medium shrink-0">Buka →</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Dua Halaman Buku */}
+            {currentFamily ? (
+              <div className="relative grid grid-cols-1 lg:grid-cols-2 bg-[#fbf9f5] border border-stone-300 rounded-xl shadow-sm overflow-hidden">
+                {bgImageUrl && (
+                  <div
+                    className="pointer-events-none absolute inset-0 bg-cover bg-center opacity-15"
+                    style={{ backgroundImage: `url(${bgImageUrl})` }}
+                  />
+                )}
+
+                {/* Halaman Kiri: Keluarga Inti */}
+                <section className="relative z-10 p-6 md:p-8 border-b lg:border-b-0 lg:border-r border-stone-200 flex flex-col justify-between">
+                  <div>
+                    <div className="flex items-center justify-between text-xs uppercase tracking-widest text-stone-500 mb-5">
+                      <span className="flex items-center gap-1.5 font-semibold text-[#78350f]">
+                        <Heart className="w-3.5 h-3.5" /> Keluarga Inti
+                      </span>
+                      {currentFamily.marriageYear && (
+                        <span className="tabular-nums">Menikah {currentFamily.marriageYear}</span>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mb-6">
+                      {[husband, wife].map((person, idx) => {
+                        const side = idx === 0 ? 'husband' : 'wife';
+                        const pImg = person?.photoId ? photoUrls[person.photoId] : undefined;
+                        const pKinship = person ? treeAnalysis.kinshipByPersonId[person.id] : undefined;
+                        const isMarriedIn = Boolean(pKinship?.isInLaw);
+                        const expectedSpouseLabel = getExpectedSpouseInLawLabel(currentFamilyGen);
+                        return (
+                          <div
+                            key={person?.id ?? `empty-${idx}`}
+                            className={`p-4 rounded-lg border ${
+                              isMarriedIn
+                                ? 'bg-[#f3ede2]/95 border-dashed border-[#78350f]/50'
+                                : 'bg-[#f7f4ee]/90 border-stone-200'
+                            }`}
+                          >
+                            <div className="flex items-center gap-3">
+                              <div
+                                className={`w-12 h-12 rounded-full border overflow-hidden shrink-0 flex items-center justify-center text-sm font-serif font-semibold ${
+                                  isMarriedIn
+                                    ? 'bg-[#e6dccb] border-[#78350f]/35 text-[#78350f]'
+                                    : 'bg-stone-200 border-stone-300 text-stone-700'
+                                }`}
+                              >
+                                {pImg ? (
+                                  <img
+                                    src={pImg}
+                                    alt={person?.name || 'Foto'}
+                                    referrerPolicy="no-referrer"
+                                    className="w-full h-full object-cover"
+                                  />
+                                ) : (
+                                  <span>{person?.name?.[0] || '?'}</span>
+                                )}
+                              </div>
+
+                              <div className="min-w-0 flex-1">
+                                <p className="text-[11px] font-semibold uppercase tracking-wider text-stone-500">
+                                  {idx === 0 ? 'Suami / Ayah' : 'Istri / Ibu'}
+                                </p>
+                                {person ? (
+                                  <h2 className="font-serif text-base font-semibold text-stone-900 truncate">
+                                    {person.name}
+                                  </h2>
+                                ) : (
+                                  <p className="text-xs text-stone-400 italic">Belum tercatat</p>
+                                )}
+                              </div>
+                            </div>
+
+                            {pKinship && (
+                              <p
+                                className={`mt-2 text-xs flex items-center gap-1.5 ${
+                                  isMarriedIn ? 'text-[#78350f] font-semibold' : 'text-stone-600 font-medium'
+                                }`}
+                              >
+                                {isMarriedIn && <HeartHandshake className="w-3.5 h-3.5 shrink-0" />}
+                                <span>{pKinship.shortRole}</span>
                               </p>
                             )}
+
+                            {person && (
+                              <>
+                                <p className="text-xs text-stone-500 mt-1.5 tabular-nums">
+                                  {person.birthYear
+                                    ? `Lahir ${person.birthYear}`
+                                    : 'Tahun lahir belum diisi'}
+                                  {person.deathYear ? ` – Wafat ${person.deathYear}` : ''}
+                                </p>
+                                {person.notes && (
+                                  <p className="text-xs text-stone-600 mt-1.5 leading-relaxed">
+                                    {person.notes}
+                                  </p>
+                                )}
+                              </>
+                            )}
+
                             <div className="mt-3 flex flex-wrap items-center gap-3">
-                              {person.parentFamilyId && (
+                              {person?.parentFamilyId && (
                                 <button
+                                  type="button"
                                   onClick={() => goToFamily(person.parentFamilyId!)}
-                                  className="text-xs text-amber-800 hover:underline font-medium cursor-pointer"
+                                  className="text-xs text-[#78350f] hover:underline font-medium cursor-pointer"
                                 >
                                   ← Keluarga Asal
                                 </button>
                               )}
-                              {isEditMode && (
-                                <button
-                                  type="button"
-                                  onClick={() => triggerProfilePhotoUpload(person.id)}
-                                  className="text-xs text-stone-700 hover:text-amber-900 underline cursor-pointer"
-                                >
-                                  Upload Foto
-                                </button>
+                              {isEditMode && canEditCurrentBook && (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => openCoupleEditor(side)}
+                                    className="text-xs text-stone-700 hover:text-stone-950 underline inline-flex items-center gap-1 cursor-pointer"
+                                  >
+                                    <Pencil className="w-3 h-3" />{' '}
+                                    {person ? 'Edit' : `+ Tambah ${expectedSpouseLabel}`}
+                                  </button>
+                                  {person && (
+                                    <button
+                                      type="button"
+                                      onClick={() => triggerProfilePhotoUpload(person.id)}
+                                      className="text-xs text-stone-700 hover:text-stone-950 underline cursor-pointer"
+                                    >
+                                      Upload Foto
+                                    </button>
+                                  )}
+                                </>
                               )}
                             </div>
-                          </>
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    {/* Inline Form Edit Pasangan / Info Keluarga Inti */}
+                    {isEditMode && editingCoupleSide && (
+                      <form
+                        onSubmit={handleSaveCoupleEdit}
+                        className="mb-5 p-4 rounded-lg bg-white border border-stone-300 space-y-3"
+                      >
+                        <p className="text-xs font-semibold text-stone-800">
+                          {editingCoupleSide === 'family'
+                            ? 'Edit Detail Keluarga Inti'
+                            : editingCoupleSide === 'husband'
+                              ? 'Edit Data Suami / Ayah'
+                              : 'Edit Data Istri / Ibu'}
+                        </p>
+                        {editingCoupleSide === 'family' ? (
+                          <div className="space-y-2.5">
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                              <input
+                                type="text"
+                                placeholder="Tahun menikah"
+                                value={draftMarriageYear}
+                                onChange={(e) => setDraftMarriageYear(e.target.value)}
+                                className="px-3 py-1.5 rounded-lg border border-stone-300 text-xs"
+                              />
+                              <input
+                                type="text"
+                                placeholder="Domisili"
+                                value={draftResidence}
+                                onChange={(e) => setDraftResidence(e.target.value)}
+                                className="px-3 py-1.5 rounded-lg border border-stone-300 text-xs"
+                              />
+                            </div>
+                            <textarea
+                              rows={2}
+                              placeholder="Catatan keluarga"
+                              value={draftNotes}
+                              onChange={(e) => setDraftNotes(e.target.value)}
+                              className="w-full px-3 py-1.5 rounded-lg border border-stone-300 text-xs"
+                            />
+                          </div>
+                        ) : (
+                          <div className="space-y-2.5">
+                            <input
+                              type="text"
+                              placeholder="Nama lengkap"
+                              value={draftName}
+                              onChange={(e) => setDraftName(e.target.value)}
+                              className="w-full px-3 py-1.5 rounded-lg border border-stone-300 text-xs"
+                              required
+                            />
+                            <div className="grid grid-cols-2 gap-2.5">
+                              <input
+                                type="text"
+                                placeholder="Tahun lahir"
+                                value={draftBirthYear}
+                                onChange={(e) => setDraftBirthYear(e.target.value)}
+                                className="px-3 py-1.5 rounded-lg border border-stone-300 text-xs"
+                              />
+                              <input
+                                type="text"
+                                placeholder="Tahun wafat"
+                                value={draftDeathYear}
+                                onChange={(e) => setDraftDeathYear(e.target.value)}
+                                className="px-3 py-1.5 rounded-lg border border-stone-300 text-xs"
+                              />
+                            </div>
+                            <textarea
+                              rows={2}
+                              placeholder="Catatan singkat"
+                              value={draftNotes}
+                              onChange={(e) => setDraftNotes(e.target.value)}
+                              className="w-full px-3 py-1.5 rounded-lg border border-stone-300 text-xs"
+                            />
+                          </div>
                         )}
-                      </div>
-                    );
-                  })}
-                </div>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="submit"
+                            className="px-3.5 py-1.5 rounded-lg bg-[#78350f] text-amber-50 text-xs font-medium inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Check className="w-3.5 h-3.5" /> Simpan
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setEditingCoupleSide(null)}
+                            className="px-3 py-1.5 rounded-lg border border-stone-300 text-xs cursor-pointer"
+                          >
+                            Batal
+                          </button>
+                        </div>
+                      </form>
+                    )}
 
-                {currentFamily.residence && (
-                  <p className="text-xs text-stone-700 mb-2">
-                    <span className="font-semibold">Domisili:</span> {currentFamily.residence}
-                  </p>
-                )}
-                {currentFamily.notes && (
-                  <p className="text-sm text-stone-700 bg-white/80 p-3.5 rounded-xl border border-stone-200/70">
-                    {currentFamily.notes}
-                  </p>
-                )}
-              </div>
-
-              <div className="pt-6 mt-6 border-t border-stone-200/70 flex items-center justify-between text-xs text-stone-500">
-                <span>Halaman Kiri</span>
-                <span>{currentFamily.backgroundPhotoId ? 'Memakai Background' : 'Tanpa Background'}</span>
-              </div>
-            </section>
-
-            {/* Halaman Kanan: Daftar Anak */}
-            <section className="relative z-10 p-6 md:p-8 flex flex-col justify-between bg-[#fffefa]/80">
-              <div>
-                <div className="flex items-center justify-between text-xs uppercase tracking-wider text-amber-800/80 mb-4">
-                  <span className="flex items-center gap-1.5 font-semibold">
-                    <Users className="w-3.5 h-3.5" /> Anak-Anak ({children.length})
-                  </span>
-                  <span>Generasi Berikutnya</span>
-                </div>
-
-                {children.length === 0 ? (
-                  <div className="text-center py-8 px-4 rounded-xl border border-dashed border-stone-300 text-stone-400 text-sm bg-white/60">
-                    Belum ada data anak tercatat pada halaman keluarga inti ini.
-                  </div>
-                ) : (
-                  <ul className="space-y-3">
-                    {children.map((child, index) => {
-                      const hasOwnFamily = child.ownFamilyIds.length > 0;
-                      const targetFamilyId = child.ownFamilyIds[0];
-                      const cImg = child.photoId ? photoUrls[child.photoId] : undefined;
-
-                      return (
-                        <li
-                          key={child.id}
-                          className="p-3.5 rounded-xl border border-stone-200 bg-white/90 hover:border-amber-700/40 transition flex items-center justify-between gap-3"
+                    <div className="space-y-2">
+                      {currentFamily.residence && (
+                        <p className="text-xs text-stone-700">
+                          <span className="font-semibold">Domisili:</span> {currentFamily.residence}
+                        </p>
+                      )}
+                      {currentFamily.notes && (
+                        <p className="text-sm text-stone-700 bg-white/85 p-3.5 rounded-lg border border-stone-200 leading-relaxed">
+                          {currentFamily.notes}
+                        </p>
+                      )}
+                      {isEditMode && canEditCurrentBook && (
+                        <button
+                          type="button"
+                          onClick={() => openCoupleEditor('family')}
+                          className="text-xs text-[#78350f] underline inline-flex items-center gap-1 cursor-pointer pt-1"
                         >
-                          <div className="flex items-center gap-3 min-w-0">
-                            <div className="w-10 h-10 rounded-full bg-amber-100 border border-amber-900/10 overflow-hidden shrink-0 flex items-center justify-center text-xs font-bold text-amber-950">
-                              {cImg ? (
-                                <img
-                                  src={cImg}
-                                  alt={child.name}
-                                  className="w-full h-full object-cover"
-                                />
-                              ) : (
-                                <span>{child.name[0]}</span>
-                              )}
-                            </div>
+                          <Pencil className="w-3 h-3" /> Edit Tahun Nikah / Domisili / Catatan
+                        </button>
+                      )}
+                    </div>
+                  </div>
 
-                            <div className="min-w-0">
-                              <div className="flex items-center gap-2">
-                                <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 shrink-0">
-                                  Anak ke-{index + 1}
-                                </span>
-                                <h3 className="font-serif font-bold text-stone-900 truncate">
-                                  {child.name}
-                                </h3>
+                  <div className="pt-6 mt-6 border-t border-stone-200 flex items-center justify-between text-xs text-stone-500">
+                    <span>Halaman Kiri</span>
+                    <span>
+                      {currentFamily.backgroundPhotoId ? 'Memakai Background' : 'Tanpa Background'}
+                    </span>
+                  </div>
+                </section>
+
+                {/* Halaman Kanan: Daftar Anak */}
+                <section className="relative z-10 p-6 md:p-8 flex flex-col justify-between bg-[#fffefa]/80">
+                  <div>
+                    <div className="flex items-center justify-between text-xs uppercase tracking-widest text-stone-500 mb-5">
+                      <span className="flex items-center gap-1.5 font-semibold text-[#78350f] tabular-nums">
+                        <Users className="w-3.5 h-3.5" /> Anak-Anak ({children.length})
+                      </span>
+                      <span>Generasi Berikutnya</span>
+                    </div>
+
+                    {children.length === 0 ? (
+                      <div className="text-center py-8 px-4 rounded-lg border border-dashed border-stone-300 text-stone-500 text-sm bg-white/70">
+                        Belum ada data anak tercatat pada halaman keluarga inti ini.
+                      </div>
+                    ) : (
+                      <ul className="space-y-3">
+                        {children.map((child, index) => {
+                          const hasOwnFamily = child.ownFamilyIds.length > 0;
+                          const targetFamilyId = child.ownFamilyIds[0];
+                          const cImg = child.photoId ? photoUrls[child.photoId] : undefined;
+                          const childKinship = treeAnalysis.kinshipByPersonId[child.id];
+                          const ownFam = targetFamilyId ? book.families[targetFamilyId] : undefined;
+                          const spouseId = ownFam
+                            ? ownFam.husbandId === child.id
+                              ? ownFam.wifeId
+                              : ownFam.husbandId
+                            : null;
+                          const spouse = spouseId ? book.people[spouseId] : undefined;
+                          const spouseKinship = spouse
+                            ? treeAnalysis.kinshipByPersonId[spouse.id]
+                            : undefined;
+
+                          return (
+                            <li
+                              key={child.id}
+                              className="p-3.5 rounded-lg border border-stone-200 bg-white/90 hover:border-stone-400 transition space-y-3"
+                            >
+                              <div className="flex items-center justify-between gap-3">
+                                <div className="flex items-center gap-3 min-w-0">
+                                  <div className="w-10 h-10 rounded-full bg-stone-200 border border-stone-300 overflow-hidden shrink-0 flex items-center justify-center text-xs font-serif font-semibold text-stone-700">
+                                    {cImg ? (
+                                      <img
+                                        src={cImg}
+                                        alt={child.name}
+                                        referrerPolicy="no-referrer"
+                                        className="w-full h-full object-cover"
+                                      />
+                                    ) : (
+                                      <span>{child.name[0]}</span>
+                                    )}
+                                  </div>
+
+                                  <div className="min-w-0">
+                                    <h3 className="font-serif font-semibold text-stone-900 truncate">
+                                      {child.name}
+                                    </h3>
+                                    <p className="text-xs text-stone-500 mt-0.5 tabular-nums">
+                                      Anak ke-{index + 1} ·{' '}
+                                      {childKinship ? `${childKinship.label} (Gen. ${childKinship.generation}) · ` : ''}
+                                      {child.gender === 'M' ? 'Laki-laki' : 'Perempuan'}
+                                      {child.birthYear ? ` · Lahir ${child.birthYear}` : ''}
+                                      {child.deathYear ? ` – Wafat ${child.deathYear}` : ''}
+                                    </p>
+                                    {spouse && (
+                                      <p className="text-[11px] text-[#78350f] font-medium mt-1 flex items-center gap-1">
+                                        <HeartHandshake className="w-3 h-3 shrink-0" />
+                                        <span>
+                                          Pasangan: {spouse.name} ({spouseKinship?.label || 'Menantu'})
+                                        </span>
+                                      </p>
+                                    )}
+                                  </div>
+                                </div>
+
+                                <div className="flex items-center gap-2 shrink-0">
+                                  {hasOwnFamily ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => goToFamily(targetFamilyId)}
+                                      className="px-3 py-1.5 rounded-lg bg-[#78350f] hover:bg-[#5f2a0c] text-amber-50 text-xs font-medium cursor-pointer whitespace-nowrap"
+                                    >
+                                      Buka Keluarga →
+                                    </button>
+                                  ) : isEditMode && canEditCurrentBook ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleCreateChildFamilyPage(child)}
+                                      className="px-3 py-1.5 rounded-lg border border-[#78350f] text-[#78350f] hover:bg-stone-100 text-xs font-medium cursor-pointer whitespace-nowrap"
+                                    >
+                                      + Buat Halaman
+                                    </button>
+                                  ) : null}
+                                </div>
                               </div>
-                              <p className="text-xs text-stone-500 mt-1">
-                                {child.gender === 'M' ? 'Laki-laki' : 'Perempuan'}
-                                {child.birthYear ? ` • Lahir ${child.birthYear}` : ''}
-                                {isEditMode && (
+
+                              {isEditMode && canEditCurrentBook && (
+                                <div className="flex flex-wrap items-center gap-3 text-xs pl-13">
+                                  <button
+                                    type="button"
+                                    onClick={() => openChildEditor(child)}
+                                    className="text-stone-700 hover:text-stone-950 underline cursor-pointer"
+                                  >
+                                    Edit Data
+                                  </button>
                                   <button
                                     type="button"
                                     onClick={() => triggerProfilePhotoUpload(child.id)}
-                                    className="ml-2 text-amber-800 underline cursor-pointer"
+                                    className="text-stone-700 hover:text-stone-950 underline cursor-pointer"
                                   >
                                     Upload Foto
                                   </button>
-                                )}
-                              </p>
-                            </div>
-                          </div>
+                                  {!hasOwnFamily && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        mutateBook((prev) => {
+                                          const nextPeople = { ...prev.people };
+                                          delete nextPeople[child.id];
+                                          return {
+                                            ...prev,
+                                            people: nextPeople,
+                                            families: {
+                                              ...prev.families,
+                                              [currentFamily.id]: {
+                                                ...currentFamily,
+                                                childrenIds: currentFamily.childrenIds.filter(
+                                                  (id) => id !== child.id
+                                                ),
+                                              },
+                                            },
+                                          };
+                                        });
+                                      }}
+                                      className="text-red-700 hover:underline inline-flex items-center gap-1 cursor-pointer"
+                                    >
+                                      <Trash2 className="w-3 h-3" /> Hapus
+                                    </button>
+                                  )}
+                                </div>
+                              )}
 
-                          {hasOwnFamily ? (
-                            <button
-                              onClick={() => goToFamily(targetFamilyId)}
-                              className="px-3 py-1.5 rounded-lg bg-amber-900 hover:bg-amber-800 text-amber-50 text-xs font-medium shrink-0 cursor-pointer"
-                            >
-                              Buka Keluarga →
-                            </button>
-                          ) : isEditMode ? (
-                            <button
-                              onClick={() => handleCreateChildFamilyPage(child)}
-                              className="px-3 py-1.5 rounded-lg border border-amber-800 text-amber-900 hover:bg-amber-50 text-xs font-medium shrink-0 cursor-pointer"
-                            >
-                              + Buat Halaman
-                            </button>
-                          ) : null}
-                        </li>
-                      );
-                    })}
-                  </ul>
-                )}
+                              {isEditMode && editingChildId === child.id && (
+                                <form
+                                  onSubmit={handleSaveChildEdit}
+                                  className="p-3 rounded-lg bg-[#f7f4ee] border border-stone-200 space-y-2.5"
+                                >
+                                  <input
+                                    type="text"
+                                    value={draftName}
+                                    onChange={(e) => setDraftName(e.target.value)}
+                                    placeholder="Nama lengkap"
+                                    className="w-full px-3 py-1.5 rounded-lg border border-stone-300 bg-white text-xs"
+                                    required
+                                  />
+                                  <div className="grid grid-cols-2 gap-2">
+                                    <input
+                                      type="text"
+                                      value={draftBirthYear}
+                                      onChange={(e) => setDraftBirthYear(e.target.value)}
+                                      placeholder="Tahun lahir"
+                                      className="px-3 py-1.5 rounded-lg border border-stone-300 bg-white text-xs"
+                                    />
+                                    <input
+                                      type="text"
+                                      value={draftDeathYear}
+                                      onChange={(e) => setDraftDeathYear(e.target.value)}
+                                      placeholder="Tahun wafat"
+                                      className="px-3 py-1.5 rounded-lg border border-stone-300 bg-white text-xs"
+                                    />
+                                  </div>
+                                  <div className="flex items-center gap-2">
+                                    <button
+                                      type="submit"
+                                      className="px-3 py-1.5 rounded-lg bg-[#78350f] text-amber-50 text-xs font-medium cursor-pointer"
+                                    >
+                                      Simpan
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setEditingChildId(null)}
+                                      className="px-3 py-1.5 rounded-lg border border-stone-300 bg-white text-xs cursor-pointer"
+                                    >
+                                      Batal
+                                    </button>
+                                  </div>
+                                </form>
+                              )}
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    )}
 
-                {isEditMode && (
-                  <form
-                    onSubmit={handleAddChild}
-                    className="mt-5 p-4 rounded-xl bg-amber-50/90 border border-amber-900/15 space-y-3"
-                  >
-                    <p className="text-xs font-semibold text-amber-950 flex items-center gap-1.5">
-                      <UserPlus className="w-3.5 h-3.5" /> Tambah Anak ke Keluarga Ini
-                    </p>
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                      <input
-                        type="text"
-                        placeholder="Nama lengkap anak"
-                        value={newChildName}
-                        onChange={(e) => setNewChildName(e.target.value)}
-                        className="border border-stone-300 rounded-lg px-2.5 py-1.5 text-xs bg-white"
-                        required
-                      />
-                      <select
-                        value={newChildGender}
-                        onChange={(e) => setNewChildGender(e.target.value as Gender)}
-                        className="border border-stone-300 rounded-lg px-2.5 py-1.5 text-xs bg-white"
+                    {isEditMode && canEditCurrentBook && (
+                      <form
+                        onSubmit={handleAddChild}
+                        className="mt-5 p-4 rounded-lg bg-[#f7f4ee] border border-stone-200 space-y-3"
                       >
-                        <option value="M">Laki-laki</option>
-                        <option value="F">Perempuan</option>
-                      </select>
-                      <input
-                        type="text"
-                        placeholder="Tahun lahir (opsional)"
-                        value={newChildBirthYear}
-                        onChange={(e) => setNewChildBirthYear(e.target.value)}
-                        className="border border-stone-300 rounded-lg px-2.5 py-1.5 text-xs bg-white"
-                      />
-                    </div>
-                    <button
-                      type="submit"
-                      className="px-3.5 py-1.5 rounded-lg bg-amber-800 hover:bg-amber-700 text-white text-xs font-medium cursor-pointer"
-                    >
-                      Tambahkan Anak
-                    </button>
-                  </form>
-                )}
-              </div>
+                        <p className="text-xs font-semibold text-stone-900 flex items-center gap-1.5">
+                          <UserPlus className="w-3.5 h-3.5 text-[#78350f]" /> Tambah Anak ke Keluarga
+                          Ini
+                        </p>
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                          <input
+                            type="text"
+                            placeholder="Nama lengkap anak"
+                            value={newChildName}
+                            onChange={(e) => setNewChildName(e.target.value)}
+                            className="border border-stone-300 rounded-lg px-2.5 py-1.5 text-xs bg-white focus:outline-none focus:border-amber-900"
+                            required
+                          />
+                          <select
+                            value={newChildGender}
+                            onChange={(e) => setNewChildGender(e.target.value as Gender)}
+                            className="border border-stone-300 rounded-lg px-2.5 py-1.5 text-xs bg-white focus:outline-none focus:border-amber-900"
+                          >
+                            <option value="M">Laki-laki</option>
+                            <option value="F">Perempuan</option>
+                          </select>
+                          <input
+                            type="text"
+                            placeholder="Tahun lahir (opsional)"
+                            value={newChildBirthYear}
+                            onChange={(e) => setNewChildBirthYear(e.target.value)}
+                            className="border border-stone-300 rounded-lg px-2.5 py-1.5 text-xs bg-white focus:outline-none focus:border-amber-900"
+                          />
+                        </div>
+                        <button
+                          type="submit"
+                          className="px-3.5 py-1.5 rounded-lg bg-[#78350f] hover:bg-[#5f2a0c] text-amber-50 text-xs font-medium cursor-pointer whitespace-nowrap"
+                        >
+                          Tambahkan Anak
+                        </button>
+                      </form>
+                    )}
+                  </div>
 
-              <div className="pt-6 mt-6 border-t border-stone-200/70 flex items-center justify-between text-xs text-stone-500">
-                <span>Halaman Kanan</span>
-                <span>Klik nama hasil cari untuk melompat halaman</span>
+                  <div className="pt-6 mt-6 border-t border-stone-200 flex items-center justify-between text-xs text-stone-500">
+                    <span>Halaman Kanan</span>
+                    <span>Klik nama hasil cari untuk melompat halaman</span>
+                  </div>
+                </section>
               </div>
-            </section>
+            ) : null}
+
+            {/* Navigasi Halaman Bawah */}
+            <footer className="flex items-center justify-between pt-1">
+              <button
+                type="button"
+                onClick={handleBackPage}
+                disabled={historyStack.length === 0 && currentPageIndex <= 0}
+                className="px-4 py-2 rounded-lg bg-white border border-stone-300 hover:bg-stone-100 text-xs font-medium flex items-center gap-1.5 disabled:opacity-40 cursor-pointer whitespace-nowrap"
+              >
+                <ChevronLeft className="w-4 h-4" /> Halaman Sebelumnya
+              </button>
+
+              <button
+                type="button"
+                onClick={handleNextPage}
+                disabled={currentPageIndex >= familyKeys.length - 1}
+                className="px-4 py-2 rounded-lg bg-stone-900 hover:bg-stone-800 text-stone-50 text-xs font-medium flex items-center gap-1.5 disabled:opacity-40 cursor-pointer whitespace-nowrap"
+              >
+                Halaman Berikutnya <ChevronRight className="w-4 h-4" />
+              </button>
+            </footer>
           </div>
-        ) : null}
-
-        {/* Navigasi Halaman Bawah */}
-        <footer className="flex items-center justify-between pt-1">
-          <button
-            onClick={handleBackPage}
-            disabled={historyStack.length === 0 && currentPageIndex <= 0}
-            className="px-4 py-2 rounded-xl bg-white border border-stone-300 hover:bg-stone-50 text-sm font-medium flex items-center gap-1.5 disabled:opacity-40 cursor-pointer"
-          >
-            <ChevronLeft className="w-4 h-4" /> Halaman Sebelumnya
-          </button>
-
-          <button
-            onClick={handleNextPage}
-            disabled={currentPageIndex >= familyKeys.length - 1}
-            className="px-4 py-2 rounded-xl bg-amber-900 hover:bg-amber-800 text-amber-50 text-sm font-medium flex items-center gap-1.5 disabled:opacity-40 cursor-pointer"
-          >
-            Halaman Berikutnya <ChevronRight className="w-4 h-4" />
-          </button>
-        </footer>
+        )}
       </main>
     </div>
   );

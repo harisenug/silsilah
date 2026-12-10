@@ -1,0 +1,425 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Primitive Helpers ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isAppAdmin() {
+      return isVerifiedUser()
+        && request.auth.token.email.lower() == 'batharakresna@yahoo.co.id';
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 140 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidEmail(email) {
+      return email is string
+        && email.size() >= 5
+        && email.size() <= 160
+        && email.matches('^[a-z0-9._%+\\-]+@[a-z0-9.\\-]+\\.[a-z]{2,}$');
+    }
+
+    function isValidMembershipId(id) {
+      return id is string
+        && id.size() >= 8
+        && id.size() <= 305
+        && id.matches('^[a-zA-Z0-9_\\-]+__[a-z0-9._%+\\-]+@[a-z0-9.\\-]+\\.[a-z]{2,}$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isBookOwner(bookId) {
+      return isVerifiedUser()
+        && exists(/databases/$(database)/documents/books/$(bookId))
+        && get(/databases/$(database)/documents/books/$(bookId)).data.ownerUid == request.auth.uid;
+    }
+
+    function isBookMember(bookId) {
+      return isVerifiedUser()
+        && request.auth.token.email is string
+        && exists(/databases/$(database)/documents/books/$(bookId)/members/$(request.auth.token.email.lower()));
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'emailLower', 'displayName', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'emailLower', 'displayName', 'photoURL', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid == userId && data.uid.size() <= 128
+        && data.email is string && data.email.size() >= 5 && data.email.size() <= 160
+        && isValidEmail(data.emailLower)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 500))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFamilyAdmin(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'approvedBy', 'bookId', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'approvedBy', 'codeHash', 'bookId', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid == userId && data.uid.size() <= 128
+        && data.email is string && data.email.size() >= 5 && data.email.size() <= 160
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && data.approvedBy in ['admin', 'code']
+        && (!('codeHash' in data) || (data.codeHash is string && data.codeHash.size() <= 128))
+        && (data.bookId == null || (data.bookId is string && isValidId(data.bookId)))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAdminRequest(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'familyTitle', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'familyTitle', 'note', 'status', 'reviewedBy', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid == userId && data.uid.size() <= 128
+        && data.email is string && data.email.size() >= 5 && data.email.size() <= 160
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && data.familyTitle is string && data.familyTitle.size() >= 1 && data.familyTitle.size() <= 160
+        && (!('note' in data) || (data.note is string && data.note.size() <= 400))
+        && data.status in ['pending', 'approved', 'rejected']
+        && (!('reviewedBy' in data) || (data.reviewedBy is string && data.reviewedBy.size() <= 160))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAccessCode(data) {
+      return data.keys().hasAll(['label', 'active', 'maxUses', 'usedCount', 'createdByUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['label', 'active', 'maxUses', 'usedCount', 'createdByUid', 'createdAt', 'updatedAt'])
+        && data.label is string && data.label.size() >= 1 && data.label.size() <= 100
+        && data.active is bool
+        && data.maxUses is int && data.maxUses >= 0 && data.maxUses <= 100000
+        && data.usedCount is int && data.usedCount >= 0 && data.usedCount <= 100000
+        && data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAdminCodeSecret(data, codeHash) {
+      return data.keys().hasAll(['codeHash', 'rawCode', 'label', 'active', 'maxUses', 'createdByUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['codeHash', 'rawCode', 'label', 'active', 'maxUses', 'createdByUid', 'createdAt', 'updatedAt'])
+        && data.codeHash is string && data.codeHash == codeHash && data.codeHash.size() <= 128
+        && data.rawCode is string && data.rawCode.size() >= 4 && data.rawCode.size() <= 64
+        && data.label is string && data.label.size() >= 1 && data.label.size() <= 100
+        && data.active is bool
+        && data.maxUses is int && data.maxUses >= 0 && data.maxUses <= 100000
+        && data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidBook(data, bookId) {
+      return data.keys().hasAll(['id', 'ownerUid', 'ownerEmail', 'ownerName', 'bookTitle', 'rootFamilyId', 'people', 'families', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerUid', 'ownerEmail', 'ownerName', 'bookTitle', 'rootFamilyId', 'people', 'families', 'createdAt', 'updatedAt', 'updatedByUid', 'updatedByName'])
+        && data.id is string && data.id == bookId && isValidId(data.id)
+        && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128
+        && data.ownerEmail is string && data.ownerEmail.size() >= 5 && data.ownerEmail.size() <= 160
+        && data.ownerName is string && data.ownerName.size() >= 1 && data.ownerName.size() <= 120
+        && data.bookTitle is string && data.bookTitle.size() >= 1 && data.bookTitle.size() <= 160
+        && data.rootFamilyId is string && data.rootFamilyId.size() >= 1 && data.rootFamilyId.size() <= 128
+        && data.people is map && data.people.size() <= 2000
+        && data.families is map && data.families.size() <= 1000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && (!('updatedByUid' in data) || (data.updatedByUid is string && data.updatedByUid.size() <= 128))
+        && (!('updatedByName' in data) || (data.updatedByName is string && data.updatedByName.size() <= 120));
+    }
+
+    function isValidBookMember(data, bookId, memberEmail) {
+      return data.keys().hasAll(['bookId', 'email', 'name', 'addedByUid', 'createdAt'])
+        && data.keys().hasOnly(['bookId', 'email', 'name', 'addedByUid', 'createdAt'])
+        && data.bookId is string && data.bookId == bookId && isValidId(data.bookId)
+        && data.email is string && data.email == memberEmail && isValidEmail(data.email)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.addedByUid is string && data.addedByUid.size() >= 1 && data.addedByUid.size() <= 128
+        && data.createdAt is timestamp;
+    }
+
+    function isValidMembershipIndex(data, membershipId) {
+      return data.keys().hasAll(['bookId', 'bookTitle', 'ownerUid', 'ownerName', 'email', 'memberName', 'createdAt'])
+        && data.keys().hasOnly(['bookId', 'bookTitle', 'ownerUid', 'ownerName', 'email', 'memberName', 'createdAt'])
+        && isValidMembershipId(membershipId)
+        && membershipId == (data.bookId + '__' + data.email)
+        && data.bookId is string && isValidId(data.bookId)
+        && data.bookTitle is string && data.bookTitle.size() >= 1 && data.bookTitle.size() <= 160
+        && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128
+        && data.ownerName is string && data.ownerName.size() >= 1 && data.ownerName.size() <= 120
+        && isValidEmail(data.email)
+        && data.memberName is string && data.memberName.size() >= 1 && data.memberName.size() <= 120
+        && data.createdAt is timestamp;
+    }
+
+    // --- Collection Rules ---
+
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isAppAdmin());
+      allow list: if isAppAdmin();
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().emailLower == request.auth.token.email.lower()
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'email', 'emailLower', 'updatedAt']);
+      allow delete: if isAppAdmin() && isValidId(userId);
+    }
+
+    match /familyAdmins/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isAppAdmin());
+      allow list: if isAppAdmin();
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && isValidFamilyAdmin(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          isAppAdmin()
+          || (
+            isOwner(userId)
+            && incoming().approvedBy == 'code'
+            && incoming().bookId == null
+            && ('codeHash' in incoming())
+            && isValidId(incoming().codeHash)
+            && exists(/databases/$(database)/documents/accessCodes/$(incoming().codeHash))
+            && get(/databases/$(database)/documents/accessCodes/$(incoming().codeHash)).data.active == true
+            && (
+              get(/databases/$(database)/documents/accessCodes/$(incoming().codeHash)).data.maxUses == 0
+              || get(/databases/$(database)/documents/accessCodes/$(incoming().codeHash)).data.usedCount
+                < get(/databases/$(database)/documents/accessCodes/$(incoming().codeHash)).data.maxUses
+            )
+            && getAfter(/databases/$(database)/documents/accessCodes/$(incoming().codeHash)).data.usedCount
+              == get(/databases/$(database)/documents/accessCodes/$(incoming().codeHash)).data.usedCount + 1
+          )
+        );
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && isValidFamilyAdmin(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAppAdmin()
+          || (
+            isOwner(userId)
+            && existing().bookId == null
+            && incoming().bookId == ('book_' + request.auth.uid)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['bookId', 'updatedAt'])
+            && existsAfter(/databases/$(database)/documents/books/$(incoming().bookId))
+          )
+        );
+      allow delete: if isAppAdmin() && isValidId(userId);
+    }
+
+    match /adminRequests/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isAppAdmin());
+      allow list: if isAppAdmin();
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidAdminRequest(incoming(), userId)
+        && incoming().status == 'pending'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && isValidAdminRequest(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (
+            isAppAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reviewedBy', 'updatedAt'])
+          )
+          || (
+            isOwner(userId)
+            && existing().status == 'rejected'
+            && incoming().status == 'pending'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['familyTitle', 'note', 'status', 'updatedAt'])
+          )
+        );
+      allow delete: if isVerifiedUser() && isValidId(userId) && (isOwner(userId) || isAppAdmin());
+    }
+
+    match /accessCodes/{codeHash} {
+      allow get: if isVerifiedUser() && isValidId(codeHash);
+      allow list: if isAppAdmin();
+      allow create: if isAppAdmin()
+        && isValidId(codeHash)
+        && isValidAccessCode(incoming())
+        && incoming().createdByUid == request.auth.uid
+        && incoming().usedCount == 0
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(codeHash)
+        && isValidAccessCode(incoming())
+        && incoming().createdByUid == existing().createdByUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAppAdmin()
+          || (
+            existing().active == true
+            && (existing().maxUses == 0 || existing().usedCount < existing().maxUses)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['usedCount', 'updatedAt'])
+            && incoming().usedCount == existing().usedCount + 1
+            && existsAfter(/databases/$(database)/documents/familyAdmins/$(request.auth.uid))
+            && getAfter(/databases/$(database)/documents/familyAdmins/$(request.auth.uid)).data.codeHash == codeHash
+          )
+        );
+      allow delete: if isAppAdmin() && isValidId(codeHash);
+    }
+
+    match /adminCodes/{codeHash} {
+      allow get: if isAppAdmin() && isValidId(codeHash);
+      allow list: if isAppAdmin();
+      allow create: if isAppAdmin()
+        && isValidId(codeHash)
+        && isValidAdminCodeSecret(incoming(), codeHash)
+        && incoming().createdByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isAppAdmin()
+        && isValidId(codeHash)
+        && isValidAdminCodeSecret(incoming(), codeHash)
+        && incoming().codeHash == existing().codeHash
+        && incoming().createdByUid == existing().createdByUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isAppAdmin() && isValidId(codeHash);
+    }
+
+    match /books/{bookId} {
+      allow get: if isVerifiedUser()
+        && isValidId(bookId)
+        && (
+          existing().ownerUid == request.auth.uid
+          || isBookMember(bookId)
+          || isAppAdmin()
+        );
+      allow list: if isVerifiedUser()
+        && (
+          resource.data.ownerUid == request.auth.uid
+          || isAppAdmin()
+        );
+      allow create: if isVerifiedUser()
+        && isValidId(bookId)
+        && isValidBook(incoming(), bookId)
+        && bookId == ('book_' + request.auth.uid)
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/familyAdmins/$(request.auth.uid))
+        && get(/databases/$(database)/documents/familyAdmins/$(request.auth.uid)).data.bookId == null
+        && getAfter(/databases/$(database)/documents/familyAdmins/$(request.auth.uid)).data.bookId == bookId;
+      allow update: if isVerifiedUser()
+        && isValidId(bookId)
+        && isValidBook(incoming(), bookId)
+        && incoming().id == existing().id
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().ownerEmail == existing().ownerEmail
+        && incoming().ownerName == existing().ownerName
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAppAdmin()
+          || (
+            existing().ownerUid == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'bookTitle', 'rootFamilyId', 'people', 'families', 'updatedAt', 'updatedByUid', 'updatedByName'
+            ])
+          )
+          || (
+            isBookMember(bookId)
+            && incoming().bookTitle == existing().bookTitle
+            && incoming().rootFamilyId == existing().rootFamilyId
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'people', 'families', 'updatedAt', 'updatedByUid', 'updatedByName'
+            ])
+          )
+        );
+      allow delete: if isAppAdmin() && isValidId(bookId);
+
+      match /members/{memberEmail} {
+        allow get: if isVerifiedUser()
+          && isValidId(bookId)
+          && isValidEmail(memberEmail)
+          && (
+            isBookOwner(bookId)
+            || request.auth.token.email.lower() == memberEmail
+            || isAppAdmin()
+          );
+        allow list: if isVerifiedUser()
+          && isValidId(bookId)
+          && (isBookOwner(bookId) || isAppAdmin());
+        allow create: if isVerifiedUser()
+          && isValidId(bookId)
+          && isValidEmail(memberEmail)
+          && (isBookOwner(bookId) || isAppAdmin())
+          && isValidBookMember(incoming(), bookId, memberEmail)
+          && incoming().addedByUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && existsAfter(/databases/$(database)/documents/bookMemberships/$(bookId + '__' + memberEmail));
+        allow delete: if isVerifiedUser()
+          && isValidId(bookId)
+          && isValidEmail(memberEmail)
+          && (isBookOwner(bookId) || isAppAdmin());
+      }
+    }
+
+    match /bookMemberships/{membershipId} {
+      allow get: if isVerifiedUser()
+        && isValidMembershipId(membershipId)
+        && (
+          existing().ownerUid == request.auth.uid
+          || existing().email == request.auth.token.email.lower()
+          || isAppAdmin()
+        );
+      allow list: if isVerifiedUser()
+        && (
+          resource.data.ownerUid == request.auth.uid
+          || resource.data.email == request.auth.token.email.lower()
+          || isAppAdmin()
+        );
+      allow create: if isVerifiedUser()
+        && isValidMembershipIndex(incoming(), membershipId)
+        && (isBookOwner(incoming().bookId) || isAppAdmin())
+        && incoming().createdAt == request.time
+        && existsAfter(/databases/$(database)/documents/books/$(incoming().bookId)/members/$(incoming().email));
+      allow delete: if isVerifiedUser()
+        && isValidMembershipId(membershipId)
+        && (
+          existing().ownerUid == request.auth.uid
+          || isAppAdmin()
+        );
+    }
+  }
+}

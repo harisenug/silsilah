@@ -2030,6 +2030,18 @@ export default function App() {
                       Walaupun Anda sudah terdaftar sebagai Anggota pada buku keluarga lain, Anda
                       belum bisa membuat buku baru sebelum mendaftar sebagai Admin Keluarga.
                     </p>
+                    <p className="text-xs text-stone-600 leading-relaxed bg-[#f2ede3] border border-stone-200 rounded-lg px-3.5 py-2.5">
+                      Hubungi Admin Aplikasi ({APP_ADMIN_EMAIL}) melalui Telepon &amp; WhatsApp:{' '}
+                      <a
+                        href={`https://wa.me/62${APP_ADMIN_PHONE.replace(/^0/, '')}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="font-semibold text-[#78350f] hover:underline whitespace-nowrap"
+                      >
+                        {APP_ADMIN_PHONE}
+                      </a>
+                      .
+                    </p>
                     <button
                       type="button"
                       onClick={() => setIsRegisterAdminOpen(true)}
@@ -2909,6 +2921,26 @@ export default function App() {
           </div>
         )}
       </main>
+
+      {!isSharedView && (
+        <footer className="border-t border-stone-200 bg-[#fbf9f5] px-6 py-3.5 text-xs text-stone-600">
+          <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-2">
+            <span>Buku Silsilah Keluarga</span>
+            <span>
+              Kontak Admin: <strong className="text-stone-800">{APP_ADMIN_EMAIL}</strong> · Telepon
+              &amp; WA:{' '}
+              <a
+                href={`https://wa.me/62${APP_ADMIN_PHONE.replace(/^0/, '')}`}
+                target="_blank"
+                rel="noreferrer"
+                className="font-semibold text-[#78350f] hover:underline whitespace-nowrap"
+              >
+                {APP_ADMIN_PHONE}
+              </a>
+            </span>
+          </div>
+        </footer>
+      )}
     </div>
   );
 }

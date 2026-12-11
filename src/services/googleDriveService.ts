@@ -94,7 +94,7 @@ export const findOrCreateBookInDrive = async (
       }
     } catch {
       throw new Error(
-        'File silsilah-keluarga.json di Drive rusak/tidak valid. Gunakan fitur Import JSON cadangan.'
+        'File silsilah-keluarga.json di Drive rusak/tidak valid. Gunakan fitur Import Data cadangan.'
       );
     }
 

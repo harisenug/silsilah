@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, signInWithPopup, signOut, User } from 'firebase/auth';
 import {
+  ArrowUpCircle,
   BookOpen,
   BookPlus,
   Check,
@@ -15,6 +16,7 @@ import {
   Home,
   ImagePlus,
   KeyRound,
+  Layers,
   Link2,
   LogIn,
   LogOut,
@@ -32,6 +34,13 @@ import { ContributorsModal } from './components/ContributorsModal';
 import { CreateBookModal } from './components/CreateBookModal';
 import { FamilyAdminRegisterModal } from './components/FamilyAdminRegisterModal';
 import { FamilyTreeDiagram } from './components/FamilyTreeDiagram';
+import {
+  AddAncestorTablePayload,
+  AddStandaloneTablePayload,
+  ManageTablesModal,
+  ManageTablesTab,
+  ReplaceTablePayload,
+} from './components/ManageTablesModal';
 import { ShortLinkModal } from './components/ShortLinkModal';
 import { createInitialBookData } from './data/sampleBook';
 import { analyzeFamilyTree, getExpectedSpouseInLawLabel } from './utils/familyKinship';
@@ -173,6 +182,11 @@ export default function App() {
   const bgPhotoInputRef = useRef<HTMLInputElement | null>(null);
   const profilePhotoInputRef = useRef<HTMLInputElement | null>(null);
   const [activePhotoPersonId, setActivePhotoPersonId] = useState<string | null>(null);
+  const [manageTablesModalState, setManageTablesModalState] = useState<{
+    isOpen: boolean;
+    tab: ManageTablesTab;
+    targetPersonId?: string | null;
+  }>({ isOpen: false, tab: 'list', targetPersonId: null });
 
   const isSharedView = Boolean(sharedSlug);
   const isAppAdmin = isAppAdminUser(currentUser);
@@ -189,6 +203,8 @@ export default function App() {
   );
   const canEditCurrentBook =
     !isSharedView && (!activeCloudBook || isBookOwner || isBookContributor || isAppAdmin);
+  const canManageTables =
+    !isSharedView && canEditCurrentBook && (!activeCloudBook || isBookOwner || isAppAdmin);
 
   const applyBookToStage = useCallback((nextBook: FamilyBookData, cloudRecord: CloudBookRecord | null) => {
     setBook(nextBook);
@@ -588,17 +604,23 @@ export default function App() {
     }
   };
 
-  const handleExportJson = () => {
+  const handleBackupData = () => {
+    const safeFileName =
+      (book.bookTitle || 'Silsilah Keluarga')
+        .replace(/[\\/:*?"<>|]/g, '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 100) || 'Silsilah Keluarga';
     const blob = new Blob([JSON.stringify(book, null, 2)], {
       type: 'application/json',
     });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `backup-silsilah-${new Date().toISOString().slice(0, 10)}.json`;
+    a.download = `${safeFileName}.json`;
     a.click();
     URL.revokeObjectURL(url);
-    setStatusMessage('File cadangan JSON berhasil diunduh.');
+    setStatusMessage(`Backup data "${safeFileName}.json" berhasil diunduh.`);
   };
 
   const handleImportJsonFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -617,7 +639,7 @@ export default function App() {
         !parsed.families ||
         Object.keys(parsed.families).length === 0
       ) {
-        throw new Error('Format JSON tidak sesuai struktur buku silsilah.');
+        throw new Error('Format file backup tidak sesuai struktur buku silsilah.');
       }
 
       const nextFamilyId =
@@ -632,10 +654,10 @@ export default function App() {
         setHasUnsavedCloudChanges(true);
         setStatusMessage(`Data diimpor dari ${file.name}. Klik "Simpan Cloud" untuk menyimpan.`);
       } else {
-        setStatusMessage(`Data lokal diimpor dari ${file.name}.`);
+        setStatusMessage(`Backup data lokal diimpor dari ${file.name}.`);
       }
     } catch (err) {
-      setStatusMessage(err instanceof Error ? err.message : 'Gagal mengimpor file JSON.');
+      setStatusMessage(err instanceof Error ? err.message : 'Gagal mengimpor file backup data.');
     }
   };
 
@@ -894,6 +916,316 @@ export default function App() {
     goToFamily(newFamId);
   };
 
+  const handleSetRootFamily = (familyId: string) => {
+    if (!canManageTables || !book.families[familyId]) return;
+    mutateBook((prev) => ({
+      ...prev,
+      rootFamilyId: familyId,
+    }));
+    setStatusMessage('Pusat Trah (Generasi 1) berhasil diperbarui.');
+  };
+
+  const handleAddAncestorTable = (payload: AddAncestorTablePayload) => {
+    if (!canManageTables) return;
+    const targetPerson = book.people[payload.targetPersonId];
+    if (!targetPerson) return;
+
+    const baseTs = Date.now();
+    const newFamId = `fam-${baseTs}`;
+    const fatherId = payload.fatherName ? `p-${baseTs}-f` : null;
+    const motherId = payload.motherName ? `p-${baseTs}-m` : null;
+
+    const siblingNames = (payload.siblingsRaw || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter((s) => s.length > 0);
+
+    const siblingRecords: Record<string, Person> = {};
+    const siblingIds: string[] = [];
+
+    siblingNames.forEach((sibName, idx) => {
+      const sibId = `p-${baseTs}-s${idx + 1}`;
+      siblingIds.push(sibId);
+      siblingRecords[sibId] = {
+        id: sibId,
+        name: sibName,
+        gender: 'M',
+        parentFamilyId: newFamId,
+        ownFamilyIds: [],
+      };
+    });
+
+    const newFamily: NuclearFamily = {
+      id: newFamId,
+      husbandId: fatherId,
+      wifeId: motherId,
+      marriageYear: payload.marriageYear || undefined,
+      residence: payload.residence || undefined,
+      childrenIds: [targetPerson.id, ...siblingIds],
+    };
+
+    mutateBook((prev) => {
+      const existingTarget = prev.people[targetPerson.id];
+      if (!existingTarget) return prev;
+      const nextPeople: Record<string, Person> = {
+        ...prev.people,
+        ...siblingRecords,
+        [targetPerson.id]: {
+          ...existingTarget,
+          parentFamilyId: newFamId,
+        },
+      };
+
+      if (fatherId) {
+        nextPeople[fatherId] = {
+          id: fatherId,
+          name: payload.fatherName,
+          gender: 'M',
+          parentFamilyId: null,
+          ownFamilyIds: [newFamId],
+        };
+      }
+      if (motherId) {
+        nextPeople[motherId] = {
+          id: motherId,
+          name: payload.motherName,
+          gender: 'F',
+          parentFamilyId: null,
+          ownFamilyIds: [newFamId],
+        };
+      }
+
+      return {
+        ...prev,
+        rootFamilyId: payload.setAsRoot ? newFamId : prev.rootFamilyId,
+        people: nextPeople,
+        families: {
+          ...prev.families,
+          [newFamId]: newFamily,
+        },
+      };
+    });
+
+    setIsEditMode(true);
+    goToFamily(newFamId);
+    setStatusMessage(
+      siblingIds.length > 0
+        ? `Tabel leluhur di atas ${targetPerson.name} dan ${siblingIds.length} saudara berhasil ditambahkan.`
+        : `Tabel leluhur di atas ${targetPerson.name} berhasil ditambahkan.`
+    );
+  };
+
+  const handleAddStandaloneTable = (payload: AddStandaloneTablePayload) => {
+    if (!canManageTables) return;
+    const baseTs = Date.now();
+    const newFamId = `fam-${baseTs}`;
+    const husbandId = payload.husbandName ? `p-${baseTs}-h` : null;
+    const wifeId = payload.wifeName ? `p-${baseTs}-w` : null;
+
+    const newFamily: NuclearFamily = {
+      id: newFamId,
+      husbandId,
+      wifeId,
+      marriageYear: payload.marriageYear || undefined,
+      residence: payload.residence || undefined,
+      notes: payload.notes || undefined,
+      childrenIds: [],
+    };
+
+    mutateBook((prev) => {
+      const nextPeople: Record<string, Person> = { ...prev.people };
+      if (husbandId) {
+        nextPeople[husbandId] = {
+          id: husbandId,
+          name: payload.husbandName,
+          gender: 'M',
+          parentFamilyId: null,
+          ownFamilyIds: [newFamId],
+        };
+      }
+      if (wifeId) {
+        nextPeople[wifeId] = {
+          id: wifeId,
+          name: payload.wifeName,
+          gender: 'F',
+          parentFamilyId: null,
+          ownFamilyIds: [newFamId],
+        };
+      }
+
+      return {
+        ...prev,
+        rootFamilyId: payload.setAsRoot ? newFamId : prev.rootFamilyId,
+        people: nextPeople,
+        families: {
+          ...prev.families,
+          [newFamId]: newFamily,
+        },
+      };
+    });
+
+    setIsEditMode(true);
+    goToFamily(newFamId);
+    setStatusMessage('Tabel keluarga baru berhasil ditambahkan.');
+  };
+
+  const handleReplaceTable = (payload: ReplaceTablePayload) => {
+    if (!canManageTables) return;
+    const targetFamily = book.families[payload.familyId];
+    if (!targetFamily) return;
+
+    const baseTs = Date.now();
+    mutateBook((prev) => {
+      const fam = prev.families[payload.familyId];
+      if (!fam) return prev;
+      const nextPeople = { ...prev.people };
+
+      let nextHusbandId = fam.husbandId;
+      if (payload.husbandName) {
+        if (nextHusbandId && nextPeople[nextHusbandId]) {
+          nextPeople[nextHusbandId] = {
+            ...nextPeople[nextHusbandId],
+            name: payload.husbandName,
+          };
+        } else {
+          nextHusbandId = `p-${baseTs}-h`;
+          nextPeople[nextHusbandId] = {
+            id: nextHusbandId,
+            name: payload.husbandName,
+            gender: 'M',
+            parentFamilyId: null,
+            ownFamilyIds: [fam.id],
+          };
+        }
+      } else if (nextHusbandId && nextPeople[nextHusbandId]) {
+        const prevH = nextPeople[nextHusbandId];
+        const remainingOwn = prevH.ownFamilyIds.filter((id) => id !== fam.id);
+        if (!prevH.parentFamilyId && remainingOwn.length === 0) {
+          delete nextPeople[nextHusbandId];
+        } else {
+          nextPeople[nextHusbandId] = { ...prevH, ownFamilyIds: remainingOwn };
+        }
+        nextHusbandId = null;
+      }
+
+      let nextWifeId = fam.wifeId;
+      if (payload.wifeName) {
+        if (nextWifeId && nextPeople[nextWifeId]) {
+          nextPeople[nextWifeId] = {
+            ...nextPeople[nextWifeId],
+            name: payload.wifeName,
+          };
+        } else {
+          nextWifeId = `p-${baseTs}-w`;
+          nextPeople[nextWifeId] = {
+            id: nextWifeId,
+            name: payload.wifeName,
+            gender: 'F',
+            parentFamilyId: null,
+            ownFamilyIds: [fam.id],
+          };
+        }
+      } else if (nextWifeId && nextPeople[nextWifeId]) {
+        const prevW = nextPeople[nextWifeId];
+        const remainingOwn = prevW.ownFamilyIds.filter((id) => id !== fam.id);
+        if (!prevW.parentFamilyId && remainingOwn.length === 0) {
+          delete nextPeople[nextWifeId];
+        } else {
+          nextPeople[nextWifeId] = { ...prevW, ownFamilyIds: remainingOwn };
+        }
+        nextWifeId = null;
+      }
+
+      return {
+        ...prev,
+        people: nextPeople,
+        families: {
+          ...prev.families,
+          [fam.id]: {
+            ...fam,
+            husbandId: nextHusbandId,
+            wifeId: nextWifeId,
+            marriageYear: payload.marriageYear || undefined,
+            residence: payload.residence || undefined,
+            notes: payload.notes || undefined,
+          },
+        },
+      };
+    });
+
+    setStatusMessage('Isi tabel keluarga berhasil diperbarui.');
+  };
+
+  const handleDeleteTable = (familyId: string) => {
+    if (!canManageTables) return;
+    const allIds = Object.keys(book.families);
+    if (allIds.length <= 1) {
+      setStatusMessage('Minimal harus tersisa 1 tabel keluarga dalam buku.');
+      return;
+    }
+    if (!book.families[familyId]) return;
+
+    const remainingIds = allIds.filter((id) => id !== familyId);
+    const deletedFam = book.families[familyId];
+    const fallbackRootCandidate =
+      remainingIds.find((fid) => {
+        const f = book.families[fid];
+        const hParent = f.husbandId ? book.people[f.husbandId]?.parentFamilyId : null;
+        const wParent = f.wifeId ? book.people[f.wifeId]?.parentFamilyId : null;
+        return hParent === familyId || wParent === familyId;
+      }) || remainingIds[0];
+
+    const nextRootId =
+      book.rootFamilyId === familyId ? fallbackRootCandidate : book.rootFamilyId;
+
+    mutateBook((prev) => {
+      const nextFamilies = { ...prev.families };
+      delete nextFamilies[familyId];
+      const remainingFamValues = Object.values(nextFamilies);
+
+      const nextPeople: Record<string, Person> = {};
+      Object.values(prev.people).forEach((person) => {
+        const nextOwn = person.ownFamilyIds.filter((id) => id !== familyId);
+        const nextParent = person.parentFamilyId === familyId ? null : person.parentFamilyId;
+        const isStillReferenced = remainingFamValues.some(
+          (f) =>
+            f.husbandId === person.id ||
+            f.wifeId === person.id ||
+            f.childrenIds.includes(person.id)
+        );
+        const belongedToDeleted =
+          deletedFam.husbandId === person.id ||
+          deletedFam.wifeId === person.id ||
+          deletedFam.childrenIds.includes(person.id);
+
+        if (belongedToDeleted && !isStillReferenced && nextOwn.length === 0 && !nextParent) {
+          return;
+        }
+
+        nextPeople[person.id] = {
+          ...person,
+          ownFamilyIds: nextOwn,
+          parentFamilyId: nextParent,
+        };
+      });
+
+      return {
+        ...prev,
+        rootFamilyId: nextRootId,
+        people: nextPeople,
+        families: nextFamilies,
+      };
+    });
+
+    setHistoryStack((prev) => prev.filter((id) => id !== familyId));
+    if (currentFamilyId === familyId) {
+      setCurrentFamilyId(nextRootId);
+    }
+    setEditingCoupleSide(null);
+    setEditingChildId(null);
+    setStatusMessage('Tabel keluarga berhasil dihapus.');
+  };
+
   const bgImageUrl = currentFamily?.backgroundPhotoId
     ? photoUrls[currentFamily.backgroundPhotoId]
     : undefined;
@@ -992,6 +1324,22 @@ export default function App() {
             setIsWorkspaceBusy(false);
           }
         }}
+      />
+
+      <ManageTablesModal
+        isOpen={manageTablesModalState.isOpen}
+        book={book}
+        currentFamilyId={currentFamilyId}
+        familyGeneration={treeAnalysis.familyGeneration}
+        initialTab={manageTablesModalState.tab}
+        initialTargetPersonId={manageTablesModalState.targetPersonId}
+        onClose={() => setManageTablesModalState((prev) => ({ ...prev, isOpen: false }))}
+        onSelectFamily={(famId) => goToFamily(famId)}
+        onSetRootFamily={handleSetRootFamily}
+        onAddAncestorTable={handleAddAncestorTable}
+        onAddStandaloneTable={handleAddStandaloneTable}
+        onReplaceTable={handleReplaceTable}
+        onDeleteTable={handleDeleteTable}
       />
 
       {/* Top Bar: 3-Zone Editorial Contract */}
@@ -1688,10 +2036,10 @@ export default function App() {
 
                 <button
                   type="button"
-                  onClick={handleExportJson}
+                  onClick={handleBackupData}
                   className="px-3 py-1.5 rounded-lg border border-stone-300 bg-white hover:bg-stone-100 text-xs font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
                 >
-                  <Download className="w-3.5 h-3.5" /> Export JSON
+                  <Download className="w-3.5 h-3.5" /> Backup Data
                 </button>
 
                 {!isSharedView && (!activeCloudBook || isBookOwner || isAppAdmin) && (
@@ -1700,7 +2048,7 @@ export default function App() {
                     onClick={() => importJsonInputRef.current?.click()}
                     className="px-3 py-1.5 rounded-lg border border-stone-300 bg-white hover:bg-stone-100 text-xs font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
                   >
-                    <Upload className="w-3.5 h-3.5" /> Import JSON
+                    <Upload className="w-3.5 h-3.5" /> Import Data
                   </button>
                 )}
 
@@ -1747,10 +2095,49 @@ export default function App() {
                     return (
                       <option key={fam.id} value={fam.id}>
                         Hal {idx + 1}: {h} &amp; {w}
+                        {fam.id === book.rootFamilyId ? ' (Pusat Trah)' : ''}
                       </option>
                     );
                   })}
                 </select>
+
+                {isEditMode && canManageTables && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setManageTablesModalState({
+                          isOpen: true,
+                          tab: 'list',
+                          targetPersonId: null,
+                        })
+                      }
+                      className="px-3 py-1.5 rounded-lg border border-stone-300 bg-white hover:bg-stone-100 text-stone-800 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                    >
+                      <Layers className="w-3.5 h-3.5 text-[#78350f]" /> Kelola Tabel
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setManageTablesModalState({
+                          isOpen: true,
+                          tab: 'ancestor',
+                          targetPersonId:
+                            currentFamily?.husbandId &&
+                            !book.people[currentFamily.husbandId]?.parentFamilyId
+                              ? currentFamily.husbandId
+                              : currentFamily?.wifeId &&
+                                  !book.people[currentFamily.wifeId]?.parentFamilyId
+                                ? currentFamily.wifeId
+                                : null,
+                        })
+                      }
+                      className="px-3 py-1.5 rounded-lg border border-[#78350f]/40 bg-white hover:bg-amber-50 text-[#78350f] text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                    >
+                      <ArrowUpCircle className="w-3.5 h-3.5" /> + Tabel Leluhur
+                    </button>
+                  </>
+                )}
 
                 {isEditMode && canEditCurrentBook && (
                   <button
@@ -1930,6 +2317,21 @@ export default function App() {
                                       className="text-xs text-stone-700 hover:text-stone-950 underline cursor-pointer"
                                     >
                                       Upload Foto
+                                    </button>
+                                  )}
+                                  {canManageTables && person && !person.parentFamilyId && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setManageTablesModalState({
+                                          isOpen: true,
+                                          tab: 'ancestor',
+                                          targetPersonId: person.id,
+                                        })
+                                      }
+                                      className="text-xs text-[#78350f] hover:underline font-medium inline-flex items-center gap-1 cursor-pointer"
+                                    >
+                                      <ArrowUpCircle className="w-3 h-3" /> + Tabel Leluhur
                                     </button>
                                   )}
                                 </>

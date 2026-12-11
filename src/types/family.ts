@@ -42,6 +42,13 @@ export interface FamilyAdminRecord {
   updatedAt?: unknown;
 }
 
+export interface FamilyAdminInviteRecord {
+  email: string;
+  displayName: string;
+  invitedBy: string;
+  createdAt?: unknown;
+}
+
 export interface AdminRequestRecord {
   uid: string;
   email: string;

@@ -37,6 +37,7 @@ import { APP_ADMIN_EMAIL, auth, DEFAULT_GOOGLE_CLIENT_ID, googleProvider } from 
 import {
   activateAppAdminAsFamilyAdmin,
   addContributorToBook,
+  addFamilyAdminByAppAdmin,
   approveAdminRequestByAppAdmin,
   createCbtAccessCodeByAppAdmin,
   createSingleFamilyBook,
@@ -47,6 +48,8 @@ import {
   redeemAccessCodeAsFamilyAdmin,
   rejectAdminRequestByAppAdmin,
   removeContributorFromBook,
+  removeFamilyAdminByAppAdmin,
+  removeFamilyAdminInviteByAppAdmin,
   saveBookToCloud,
   submitAdminRegistrationRequest,
   syncUserProfile,
@@ -64,6 +67,7 @@ import {
   AdminCodeRecord,
   AdminRequestRecord,
   CloudBookRecord,
+  FamilyAdminRecord,
   FamilyBookData,
   Gender,
   NuclearFamily,
@@ -1036,6 +1040,7 @@ export default function App() {
           <AppAdminPanel
             requests={workspace.appAdminData.requests}
             familyAdmins={workspace.appAdminData.familyAdmins}
+            invites={workspace.appAdminData.invites}
             codes={workspace.appAdminData.codes}
             books={workspace.appAdminData.books}
             isBusy={isWorkspaceBusy}
@@ -1058,6 +1063,43 @@ export default function App() {
               try {
                 await rejectAdminRequestByAppAdmin(currentUser, req);
                 await refreshWorkspace(currentUser, false);
+              } finally {
+                setIsWorkspaceBusy(false);
+              }
+            }}
+            onAddFamilyAdmin={async (email: string, name: string) => {
+              if (!currentUser) return;
+              setIsWorkspaceBusy(true);
+              try {
+                const outcome = await addFamilyAdminByAppAdmin(currentUser, email, name);
+                await refreshWorkspace(currentUser, false);
+                setStatusMessage(
+                  outcome === 'activated'
+                    ? `Akun ${email} langsung aktif sebagai Admin Keluarga.`
+                    : `Undangan Admin Keluarga dikirim untuk ${email}.`
+                );
+              } finally {
+                setIsWorkspaceBusy(false);
+              }
+            }}
+            onRemoveFamilyAdmin={async (admin: FamilyAdminRecord) => {
+              if (!currentUser) return;
+              setIsWorkspaceBusy(true);
+              try {
+                await removeFamilyAdminByAppAdmin(admin);
+                await refreshWorkspace(currentUser, false);
+                setStatusMessage(`Hak Admin Keluarga untuk ${admin.email} telah dihapus.`);
+              } finally {
+                setIsWorkspaceBusy(false);
+              }
+            }}
+            onRemoveFamilyAdminInvite={async (email: string) => {
+              if (!currentUser) return;
+              setIsWorkspaceBusy(true);
+              try {
+                await removeFamilyAdminInviteByAppAdmin(email);
+                await refreshWorkspace(currentUser, false);
+                setStatusMessage(`Undangan Admin Keluarga untuk ${email} dibatalkan.`);
               } finally {
                 setIsWorkspaceBusy(false);
               }
@@ -1129,7 +1171,7 @@ export default function App() {
                     </h3>
                     <p className="text-sm text-stone-600 leading-relaxed">
                       Login dengan akun Google Anda, lalu aktifkan sebagai Admin Keluarga melalui{' '}
-                      <strong>Password / Kode CBT</strong> atau persetujuan{' '}
+                      <strong>Password Akses</strong> atau persetujuan{' '}
                       <strong>{APP_ADMIN_EMAIL}</strong> untuk membuat 1 buku silsilah keluarga.
                     </p>
                   </>

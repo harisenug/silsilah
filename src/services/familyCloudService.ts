@@ -18,6 +18,7 @@ import {
   BookMemberRecord,
   BookMembershipRecord,
   CloudBookRecord,
+  FamilyAdminInviteRecord,
   FamilyAdminRecord,
   FamilyBookData,
   NuclearFamily,
@@ -129,6 +130,7 @@ export interface WorkspaceSnapshot {
   appAdminData: {
     requests: AdminRequestRecord[];
     familyAdmins: FamilyAdminRecord[];
+    invites: FamilyAdminInviteRecord[];
     codes: AdminCodeRecord[];
     books: CloudBookRecord[];
   } | null;
@@ -164,6 +166,43 @@ export async function fetchWorkspaceSnapshot(user: User): Promise<WorkspaceSnaps
     }
   } catch (error) {
     handleFirestoreError(error, OperationType.GET, `familyAdmins/${user.uid}`);
+  }
+
+  if (!familyAdmin && emailLower && user.email && user.emailVerified) {
+    try {
+      const inviteRef = doc(db, 'familyAdminInvites', emailLower);
+      const inviteSnap = await getDoc(inviteRef);
+      if (inviteSnap.exists()) {
+        const inviteData = inviteSnap.data() as FamilyAdminInviteRecord;
+        const claimedDisplayName = (
+          user.displayName ||
+          inviteData.displayName ||
+          emailLower.split('@')[0] ||
+          'Admin Keluarga'
+        ).slice(0, 120);
+        const batch = writeBatch(db);
+        batch.set(doc(db, 'familyAdmins', user.uid), {
+          uid: user.uid,
+          email: user.email,
+          displayName: claimedDisplayName,
+          approvedBy: 'admin',
+          bookId: null,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        batch.delete(inviteRef);
+        await batch.commit();
+        familyAdmin = {
+          uid: user.uid,
+          email: user.email,
+          displayName: claimedDisplayName,
+          approvedBy: 'admin',
+          bookId: null,
+        };
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, `familyAdmins/${user.uid}`);
+    }
   }
 
   let adminRequest: AdminRequestRecord | null = null;
@@ -211,10 +250,11 @@ export async function fetchWorkspaceSnapshot(user: User): Promise<WorkspaceSnaps
   let appAdminData: WorkspaceSnapshot['appAdminData'] = null;
   if (isAppAdminUser(user)) {
     try {
-      const [reqListSnap, faListSnap, adminCodesSnap, accessCodesSnap, booksSnap] =
+      const [reqListSnap, faListSnap, invitesSnap, adminCodesSnap, accessCodesSnap, booksSnap] =
         await Promise.all([
           getDocs(query(collection(db, 'adminRequests'), limit(50))),
           getDocs(query(collection(db, 'familyAdmins'), limit(50))),
+          getDocs(query(collection(db, 'familyAdminInvites'), limit(50))),
           getDocs(query(collection(db, 'adminCodes'), limit(50))),
           getDocs(query(collection(db, 'accessCodes'), limit(50))),
           getDocs(query(collection(db, 'books'), limit(50))),
@@ -229,6 +269,7 @@ export async function fetchWorkspaceSnapshot(user: User): Promise<WorkspaceSnaps
       appAdminData = {
         requests: reqListSnap.docs.map((d) => d.data() as AdminRequestRecord),
         familyAdmins: faListSnap.docs.map((d) => d.data() as FamilyAdminRecord),
+        invites: invitesSnap.docs.map((d) => d.data() as FamilyAdminInviteRecord),
         codes: adminCodesSnap.docs.map((d) => {
           const data = d.data() as AdminCodeRecord;
           return {
@@ -634,5 +675,131 @@ export async function deleteCbtAccessCodeByAppAdmin(codeHash: string): Promise<v
     await batch.commit();
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, `adminCodes/${codeHash}`);
+  }
+}
+
+export async function addFamilyAdminByAppAdmin(
+  appAdmin: User,
+  email: string,
+  displayName: string
+): Promise<'activated' | 'invited'> {
+  const emailLower = normalizeEmail(email);
+  const cleanName = displayName.trim().slice(0, 120);
+  if (!emailLower || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailLower)) {
+    throw new Error('Masukkan alamat email Google yang valid.');
+  }
+  if (!cleanName) {
+    throw new Error('Nama Admin Keluarga wajib diisi.');
+  }
+
+  let matchedUserDoc: { uid: string; email: string; displayName: string } | null = null;
+  try {
+    const usersSnap = await getDocs(
+      query(collection(db, 'users'), where('emailLower', '==', emailLower), limit(1))
+    );
+    if (!usersSnap.empty) {
+      const raw = usersSnap.docs[0].data() as {
+        uid?: string;
+        email?: string;
+        displayName?: string;
+      };
+      matchedUserDoc = {
+        uid: usersSnap.docs[0].id,
+        email: raw.email || emailLower,
+        displayName: (raw.displayName || cleanName).slice(0, 120),
+      };
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'users');
+  }
+
+  if (matchedUserDoc) {
+    const faRef = doc(db, 'familyAdmins', matchedUserDoc.uid);
+    const existingFa = await getDoc(faRef);
+    if (existingFa.exists()) {
+      throw new Error('Akun tersebut sudah terdaftar sebagai Admin Keluarga.');
+    }
+
+    const potentialBookId = `book_${matchedUserDoc.uid}`;
+    let restoredBookId: string | null = null;
+    try {
+      const existingBookSnap = await getDoc(doc(db, 'books', potentialBookId));
+      if (existingBookSnap.exists()) {
+        restoredBookId = potentialBookId;
+      }
+    } catch {
+      restoredBookId = null;
+    }
+
+    const inviteRef = doc(db, 'familyAdminInvites', emailLower);
+    const inviteSnap = await getDoc(inviteRef);
+    const batch = writeBatch(db);
+    batch.set(faRef, {
+      uid: matchedUserDoc.uid,
+      email: matchedUserDoc.email,
+      displayName: cleanName || matchedUserDoc.displayName,
+      approvedBy: 'admin',
+      bookId: restoredBookId,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    if (inviteSnap.exists()) {
+      batch.delete(inviteRef);
+    }
+
+    try {
+      await batch.commit();
+      return 'activated';
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, `familyAdmins/${matchedUserDoc.uid}`);
+    }
+  }
+
+  const inviteRef = doc(db, 'familyAdminInvites', emailLower);
+  try {
+    const existingInvite = await getDoc(inviteRef);
+    if (existingInvite.exists()) {
+      throw new Error('Email ini sudah ada di daftar undangan Admin Keluarga.');
+    }
+    await setDoc(inviteRef, {
+      email: emailLower,
+      displayName: cleanName,
+      invitedBy: appAdmin.email || APP_ADMIN_EMAIL,
+      createdAt: serverTimestamp(),
+    });
+    return 'invited';
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('sudah ada di daftar undangan')) {
+      throw error;
+    }
+    handleFirestoreError(error, OperationType.WRITE, `familyAdminInvites/${emailLower}`);
+  }
+}
+
+export async function removeFamilyAdminByAppAdmin(admin: FamilyAdminRecord): Promise<void> {
+  const emailLower = normalizeEmail(admin.email);
+  const batch = writeBatch(db);
+  batch.delete(doc(db, 'familyAdmins', admin.uid));
+
+  try {
+    const inviteRef = doc(db, 'familyAdminInvites', emailLower);
+    const inviteSnap = await getDoc(inviteRef);
+    if (inviteSnap.exists()) {
+      batch.delete(inviteRef);
+    }
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `familyAdmins/${admin.uid}`);
+  }
+}
+
+export async function removeFamilyAdminInviteByAppAdmin(inviteEmail: string): Promise<void> {
+  const emailLower = normalizeEmail(inviteEmail);
+  const batch = writeBatch(db);
+  batch.delete(doc(db, 'familyAdminInvites', emailLower));
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `familyAdminInvites/${emailLower}`);
   }
 }

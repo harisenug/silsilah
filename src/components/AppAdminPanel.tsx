@@ -1,28 +1,45 @@
 import React, { useState } from 'react';
-import { Check, Copy, KeyRound, Plus, Power, RefreshCw, ShieldCheck, Trash2, X } from 'lucide-react';
+import {
+  Check,
+  Copy,
+  KeyRound,
+  Plus,
+  Power,
+  RefreshCw,
+  ShieldCheck,
+  Trash2,
+  UserPlus,
+  Users,
+  X,
+} from 'lucide-react';
 import {
   AdminCodeRecord,
   AdminRequestRecord,
   CloudBookRecord,
+  FamilyAdminInviteRecord,
   FamilyAdminRecord,
 } from '../types/family';
 
 interface AppAdminPanelProps {
   requests: AdminRequestRecord[];
   familyAdmins: FamilyAdminRecord[];
+  invites: FamilyAdminInviteRecord[];
   codes: AdminCodeRecord[];
   books: CloudBookRecord[];
   isBusy: boolean;
   onRefresh: () => Promise<void>;
   onApproveRequest: (req: AdminRequestRecord) => Promise<void>;
   onRejectRequest: (req: AdminRequestRecord) => Promise<void>;
+  onAddFamilyAdmin: (email: string, name: string) => Promise<void>;
+  onRemoveFamilyAdmin: (admin: FamilyAdminRecord) => Promise<void>;
+  onRemoveFamilyAdminInvite: (email: string) => Promise<void>;
   onCreateCode: (rawCode: string, label: string, maxUses: number) => Promise<void>;
   onToggleCode: (code: AdminCodeRecord, nextActive: boolean) => Promise<void>;
   onDeleteCode: (codeHash: string) => Promise<void>;
   onOpenBook: (bookId: string) => Promise<void>;
 }
 
-const generateRandomCbtToken = () => {
+const generateRandomAccessCode = () => {
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
   let suffix = '';
   for (let i = 0; i < 6; i++) {
@@ -34,35 +51,61 @@ const generateRandomCbtToken = () => {
 export const AppAdminPanel: React.FC<AppAdminPanelProps> = ({
   requests,
   familyAdmins,
+  invites,
   codes,
   books,
   isBusy,
   onRefresh,
   onApproveRequest,
   onRejectRequest,
+  onAddFamilyAdmin,
+  onRemoveFamilyAdmin,
+  onRemoveFamilyAdminInvite,
   onCreateCode,
   onToggleCode,
   onDeleteCode,
   onOpenBook,
 }) => {
-  const [rawCode, setRawCode] = useState(() => generateRandomCbtToken());
+  const [rawCode, setRawCode] = useState(() => generateRandomAccessCode());
   const [label, setLabel] = useState('');
   const [maxUses, setMaxUses] = useState('1');
   const [copiedHash, setCopiedHash] = useState<string | null>(null);
-  const [errorMsg, setErrorMsg] = useState('');
+  const [codeErrorMsg, setCodeErrorMsg] = useState('');
+
+  const [newAdminName, setNewAdminName] = useState('');
+  const [newAdminEmail, setNewAdminEmail] = useState('');
+  const [adminErrorMsg, setAdminErrorMsg] = useState('');
+  const [adminSuccessMsg, setAdminSuccessMsg] = useState('');
+  const [confirmRemoveUid, setConfirmRemoveUid] = useState<string | null>(null);
 
   const pendingRequests = requests.filter((r) => r.status === 'pending');
 
   const handleCreateCodeSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    setErrorMsg('');
+    setCodeErrorMsg('');
     try {
       await onCreateCode(rawCode, label, Number(maxUses || 0));
-      setRawCode(generateRandomCbtToken());
+      setRawCode(generateRandomAccessCode());
       setLabel('');
       setMaxUses('1');
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Gagal membuat kode akses.');
+      setCodeErrorMsg(err instanceof Error ? err.message : 'Gagal membuat password akses.');
+    }
+  };
+
+  const handleAddFamilyAdminSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAdminErrorMsg('');
+    setAdminSuccessMsg('');
+    try {
+      await onAddFamilyAdmin(newAdminEmail, newAdminName);
+      setAdminSuccessMsg(
+        `Akses Admin Keluarga untuk ${newAdminEmail.trim().toLowerCase()} berhasil diproses.`
+      );
+      setNewAdminName('');
+      setNewAdminEmail('');
+    } catch (err) {
+      setAdminErrorMsg(err instanceof Error ? err.message : 'Gagal menambahkan Admin Keluarga.');
     }
   };
 
@@ -80,7 +123,7 @@ export const AppAdminPanel: React.FC<AppAdminPanelProps> = ({
             Konsol Admin Aplikasi
           </p>
           <h2 className="font-serif text-3xl font-semibold text-stone-900 mt-1">
-            Manajemen Akses & Kode CBT Admin Keluarga
+            Manajemen Akses & Password Admin Keluarga
           </h2>
         </div>
         <button
@@ -108,7 +151,7 @@ export const AppAdminPanel: React.FC<AppAdminPanelProps> = ({
           </p>
         </div>
         <div className="p-4 rounded-xl bg-[#fbf9f5] border border-stone-200">
-          <p className="text-xs text-stone-500">Token Akses CBT</p>
+          <p className="text-xs text-stone-500">Kode / Password Akses</p>
           <p className="font-serif text-2xl font-semibold text-stone-900 tabular-nums mt-1">
             {codes.filter((c) => c.active).length} aktif
           </p>
@@ -121,16 +164,182 @@ export const AppAdminPanel: React.FC<AppAdminPanelProps> = ({
         </div>
       </div>
 
+      {/* Bagian Utama: Tambah & Kurangi User Admin Keluarga */}
+      <section className="p-6 rounded-xl bg-[#fbf9f5] border border-stone-200 space-y-5">
+        <div>
+          <h3 className="font-serif text-xl font-semibold text-stone-900 flex items-center gap-2">
+            <Users className="w-5 h-5 text-[#78350f]" /> Kelola Akun Admin Keluarga
+          </h3>
+          <p className="text-xs text-stone-500 mt-0.5">
+            Tambah atau hapus user Admin Keluarga secara langsung menggunakan alamat email Google mereka.
+          </p>
+        </div>
+
+        <form
+          onSubmit={handleAddFamilyAdminSubmit}
+          className="p-4 rounded-lg bg-white border border-stone-200 space-y-3"
+        >
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            <div>
+              <label className="block text-[11px] font-semibold text-stone-600 mb-1">
+                Nama Admin Keluarga
+              </label>
+              <input
+                type="text"
+                value={newAdminName}
+                onChange={(e) => setNewAdminName(e.target.value)}
+                placeholder="Contoh: Bpk. Hendro Wijaya"
+                className="w-full px-3 py-2 rounded-lg border border-stone-300 text-xs focus:outline-none focus:border-amber-900"
+                required
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-semibold text-stone-600 mb-1">
+                Email Akun Google
+              </label>
+              <input
+                type="email"
+                value={newAdminEmail}
+                onChange={(e) => setNewAdminEmail(e.target.value)}
+                placeholder="contoh@gmail.com"
+                className="w-full px-3 py-2 rounded-lg border border-stone-300 text-xs focus:outline-none focus:border-amber-900"
+                required
+              />
+            </div>
+            <div className="flex items-end">
+              <button
+                type="submit"
+                disabled={isBusy}
+                className="w-full md:w-auto px-4 py-2 rounded-lg bg-[#78350f] hover:bg-[#5f2a0c] text-amber-50 text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap"
+              >
+                <UserPlus className="w-4 h-4" /> Tambah Admin Keluarga
+              </button>
+            </div>
+          </div>
+          <p className="text-[11px] text-stone-500">
+            Jika pemilik email sudah pernah login, akses langsung aktif. Jika belum pernah login, akun otomatis aktif saat login Google pertama kali.
+          </p>
+          {adminErrorMsg && <p className="text-xs text-red-700 font-medium">{adminErrorMsg}</p>}
+          {adminSuccessMsg && (
+            <p className="text-xs text-emerald-800 font-medium">{adminSuccessMsg}</p>
+          )}
+        </form>
+
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+          {/* Daftar Admin Keluarga Aktif */}
+          <div className="space-y-2">
+            <h4 className="text-xs font-semibold uppercase tracking-wider text-stone-500">
+              Admin Keluarga Terdaftar ({familyAdmins.length})
+            </h4>
+            {familyAdmins.length === 0 ? (
+              <p className="text-xs text-stone-500 text-center py-6 border border-dashed border-stone-300 rounded-lg bg-white">
+                Belum ada Admin Keluarga terdaftar.
+              </p>
+            ) : (
+              <ul className="divide-y divide-stone-200 border border-stone-200 rounded-lg bg-white">
+                {familyAdmins.map((admin) => (
+                  <li
+                    key={admin.uid}
+                    className="p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <p className="font-semibold text-stone-900 truncate">{admin.displayName}</p>
+                      <p className="text-stone-500 truncate">
+                        {admin.email} ·{' '}
+                        {admin.approvedBy === 'code' ? 'Password Akses' : 'Ditambahkan Admin'} ·{' '}
+                        <span className={admin.bookId ? 'text-emerald-800 font-medium' : 'text-stone-600'}>
+                          {admin.bookId ? 'Sudah punya 1 buku' : 'Belum buat buku'}
+                        </span>
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {confirmRemoveUid === admin.uid ? (
+                        <>
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={async () => {
+                              setConfirmRemoveUid(null);
+                              await onRemoveFamilyAdmin(admin);
+                            }}
+                            className="px-2.5 py-1.5 rounded-lg bg-red-700 hover:bg-red-800 text-white font-medium cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                          >
+                            Ya, Hapus
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => setConfirmRemoveUid(null)}
+                            className="px-2.5 py-1.5 rounded-lg border border-stone-300 text-stone-700 hover:bg-stone-100 cursor-pointer whitespace-nowrap"
+                          >
+                            Batal
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => setConfirmRemoveUid(admin.uid)}
+                          className="px-2.5 py-1.5 rounded-lg border border-red-200 text-red-700 hover:bg-red-50 inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" /> Hapus Admin
+                        </button>
+                      )}
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+
+          {/* Undangan Menunggu Login Pertama */}
+          <div className="space-y-2">
+            <h4 className="text-xs font-semibold uppercase tracking-wider text-stone-500">
+              Undangan Menunggu Login Pertama ({invites.length})
+            </h4>
+            {invites.length === 0 ? (
+              <p className="text-xs text-stone-500 text-center py-6 border border-dashed border-stone-300 rounded-lg bg-white">
+                Tidak ada undangan Admin Keluarga yang menunggu login.
+              </p>
+            ) : (
+              <ul className="divide-y divide-stone-200 border border-stone-200 rounded-lg bg-white">
+                {invites.map((invite) => (
+                  <li
+                    key={invite.email}
+                    className="p-3.5 flex items-center justify-between gap-3 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <p className="font-semibold text-stone-900 truncate">{invite.displayName}</p>
+                      <p className="text-stone-500 truncate">
+                        {invite.email} · Menunggu login Google pertama
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => void onRemoveFamilyAdminInvite(invite.email)}
+                      className="px-2.5 py-1.5 rounded-lg border border-red-200 text-red-700 hover:bg-red-50 font-medium cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
+                    >
+                      Batalkan
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </div>
+      </section>
+
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
-        {/* Bagian 1: Pembuat Password / Kode Akses ala CBT Sekolah */}
+        {/* Bagian 1: Pembuat Password / Kode Akses */}
         <section className="p-6 rounded-xl bg-[#fbf9f5] border border-stone-200 space-y-5">
           <div className="flex items-center justify-between gap-2">
             <div>
               <h3 className="font-serif text-xl font-semibold text-stone-900 flex items-center gap-2">
-                <KeyRound className="w-5 h-5 text-[#78350f]" /> Token / Password CBT
+                <KeyRound className="w-5 h-5 text-[#78350f]" /> Kode / Password Akses
               </h3>
               <p className="text-xs text-stone-500 mt-0.5">
-                Bagikan token ini agar calon Admin Keluarga bisa mendaftar mandiri.
+                Bagikan kode atau password ini agar calon Admin Keluarga bisa mendaftar mandiri.
               </p>
             </div>
           </div>
@@ -142,7 +351,7 @@ export const AppAdminPanel: React.FC<AppAdminPanelProps> = ({
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label className="block text-[11px] font-semibold text-stone-600 mb-1">
-                  Password / Token
+                  Password / Kode Akses
                 </label>
                 <div className="flex gap-1.5">
                   <input
@@ -155,9 +364,9 @@ export const AppAdminPanel: React.FC<AppAdminPanelProps> = ({
                   />
                   <button
                     type="button"
-                    onClick={() => setRawCode(generateRandomCbtToken())}
+                    onClick={() => setRawCode(generateRandomAccessCode())}
                     className="px-2.5 py-2 rounded-lg border border-stone-300 hover:bg-stone-100 text-xs cursor-pointer"
-                    title="Acak Token Baru"
+                    title="Acak Kode Baru"
                   >
                     <RefreshCw className="w-3.5 h-3.5" />
                   </button>
@@ -196,14 +405,14 @@ export const AppAdminPanel: React.FC<AppAdminPanelProps> = ({
               disabled={isBusy}
               className="px-4 py-2 rounded-lg bg-[#78350f] hover:bg-[#5f2a0c] text-amber-50 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap"
             >
-              <Plus className="w-4 h-4" /> Buat Token Akses
+              <Plus className="w-4 h-4" /> Buat Password Akses
             </button>
-            {errorMsg && <p className="text-xs text-red-700">{errorMsg}</p>}
+            {codeErrorMsg && <p className="text-xs text-red-700">{codeErrorMsg}</p>}
           </form>
 
           {codes.length === 0 ? (
             <p className="text-xs text-stone-500 text-center py-4 border border-dashed border-stone-300 rounded-lg">
-              Belum ada token akses dibuat.
+              Belum ada password akses dibuat.
             </p>
           ) : (
             <ul className="divide-y divide-stone-200 border border-stone-200 rounded-lg bg-white">
@@ -252,7 +461,7 @@ export const AppAdminPanel: React.FC<AppAdminPanelProps> = ({
                       disabled={isBusy}
                       onClick={() => void onDeleteCode(c.codeHash)}
                       className="p-1.5 rounded-lg border border-red-200 text-red-700 hover:bg-red-50 cursor-pointer"
-                      title="Hapus token"
+                      title="Hapus password akses"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
@@ -270,7 +479,7 @@ export const AppAdminPanel: React.FC<AppAdminPanelProps> = ({
               <ShieldCheck className="w-5 h-5 text-[#14532d]" /> Permohonan Admin Keluarga
             </h3>
             <p className="text-xs text-stone-500 mt-0.5">
-              Setujui atau tolak user yang mendaftar tanpa token CBT.
+              Setujui atau tolak user yang mendaftar tanpa password akses.
             </p>
           </div>
 

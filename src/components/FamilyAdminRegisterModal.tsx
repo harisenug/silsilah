@@ -97,7 +97,7 @@ export const FamilyAdminRegisterModal: React.FC<FamilyAdminRegisterModalProps> =
                 : 'text-stone-600 hover:text-stone-900'
             }`}
           >
-            Password / Kode CBT
+            Password Akses
           </button>
           <button
             type="button"
@@ -120,7 +120,7 @@ export const FamilyAdminRegisterModal: React.FC<FamilyAdminRegisterModalProps> =
           <form onSubmit={handleCodeSubmit} className="space-y-4">
             <div>
               <label className="block text-xs font-semibold text-stone-700 mb-1.5">
-                Masukkan Password / Token Akses
+                Masukkan Password / Kode Akses
               </label>
               <input
                 type="text"
@@ -131,7 +131,7 @@ export const FamilyAdminRegisterModal: React.FC<FamilyAdminRegisterModalProps> =
                 required
               />
               <p className="text-[11px] text-stone-500 mt-1.5">
-                Token akses dibuat oleh Admin Aplikasi ({APP_ADMIN_EMAIL}).
+                Password akses dibuat oleh Admin Aplikasi ({APP_ADMIN_EMAIL}).
               </p>
             </div>
             <button

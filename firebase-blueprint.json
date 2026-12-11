@@ -126,6 +126,18 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["bookId", "bookTitle", "ownerUid", "ownerName", "email", "memberName", "createdAt"]
+    },
+    "FamilyAdminInvite": {
+      "title": "FamilyAdminInvite",
+      "description": "Pre-approved email whitelist created by App Admin for Family Admin accounts before first login.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "invitedBy": { "type": "string", "format": "email", "maxLength": 160 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["email", "displayName", "invitedBy", "createdAt"]
     }
   },
   "firestore": {
@@ -137,17 +149,21 @@
       "schema": { "$ref": "#/entities/FamilyAdmin" },
       "description": "Approved Family Admin records enforcing one book per Family Admin."
     },
+    "/familyAdminInvites/{inviteEmail}": {
+      "schema": { "$ref": "#/entities/FamilyAdminInvite" },
+      "description": "Pre-approved Family Admin invitations managed by App Admin."
+    },
     "/adminRequests/{userId}": {
       "schema": { "$ref": "#/entities/AdminRequest" },
       "description": "Pending and reviewed Family Admin registration requests."
     },
     "/accessCodes/{codeHash}": {
       "schema": { "$ref": "#/entities/AccessCode" },
-      "description": "SHA-256 keyed CBT activation codes redeemable for Family Admin status."
+      "description": "SHA-256 keyed activation codes redeemable for Family Admin status."
     },
     "/adminCodes/{codeHash}": {
       "schema": { "$ref": "#/entities/AdminCodeSecret" },
-      "description": "App-Admin-only table containing readable CBT passwords."
+      "description": "App-Admin-only table containing readable access passwords."
     },
     "/books/{bookId}": {
       "schema": { "$ref": "#/entities/FamilyBook" },

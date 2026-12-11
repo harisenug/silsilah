@@ -138,6 +138,48 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["email", "displayName", "invitedBy", "createdAt"]
+    },
+    "ShortLink": {
+      "title": "ShortLink",
+      "description": "Custom memorable short URL slug mapping to a family book for public read-only viewing.",
+      "type": "object",
+      "properties": {
+        "slug": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 60,
+          "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+        },
+        "bookId": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["slug", "bookId", "ownerUid", "createdAt", "updatedAt"]
+    },
+    "PublicFamilyBook": {
+      "title": "PublicFamilyBook",
+      "description": "Sanitized read-only snapshot of a family book accessible via an active custom short link without PII.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "bookId": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "activeSlug": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 60,
+          "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+        },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ownerName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "bookTitle": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "rootFamilyId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "people": { "type": "object" },
+        "families": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "bookId", "activeSlug", "ownerUid", "ownerName", "bookTitle", "rootFamilyId", "people", "families", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -176,6 +218,14 @@
     "/bookMemberships/{membershipId}": {
       "schema": { "$ref": "#/entities/BookMembershipIndex" },
       "description": "Contributor book discovery index."
+    },
+    "/shortLinks/{slug}": {
+      "schema": { "$ref": "#/entities/ShortLink" },
+      "description": "Publicly resolvable custom short link slugs mapped to a family book."
+    },
+    "/publicBooks/{bookId}": {
+      "schema": { "$ref": "#/entities/PublicFamilyBook" },
+      "description": "Public read-only family book snapshots synced while a short link is active."
     }
   }
 }

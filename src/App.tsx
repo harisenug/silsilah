@@ -15,6 +15,7 @@ import {
   Home,
   ImagePlus,
   KeyRound,
+  Link2,
   LogIn,
   LogOut,
   Pencil,
@@ -31,6 +32,7 @@ import { ContributorsModal } from './components/ContributorsModal';
 import { CreateBookModal } from './components/CreateBookModal';
 import { FamilyAdminRegisterModal } from './components/FamilyAdminRegisterModal';
 import { FamilyTreeDiagram } from './components/FamilyTreeDiagram';
+import { ShortLinkModal } from './components/ShortLinkModal';
 import { createInitialBookData } from './data/sampleBook';
 import { analyzeFamilyTree, getExpectedSpouseInLawLabel } from './utils/familyKinship';
 import { APP_ADMIN_EMAIL, auth, DEFAULT_GOOGLE_CLIENT_ID, googleProvider } from './firebase';
@@ -41,10 +43,13 @@ import {
   approveAdminRequestByAppAdmin,
   createCbtAccessCodeByAppAdmin,
   createSingleFamilyBook,
+  deleteBookShortLink,
   deleteCbtAccessCodeByAppAdmin,
   fetchWorkspaceSnapshot,
   isAppAdminUser,
   loadBookById,
+  loadPublicBookBySlug,
+  normalizeShortSlug,
   redeemAccessCodeAsFamilyAdmin,
   rejectAdminRequestByAppAdmin,
   removeContributorFromBook,
@@ -54,6 +59,8 @@ import {
   submitAdminRegistrationRequest,
   syncUserProfile,
   toggleCbtAccessCodeByAppAdmin,
+  upsertBookShortLink,
+  validateShortSlug,
   WorkspaceSnapshot,
 } from './services/familyCloudService';
 import {
@@ -72,16 +79,49 @@ import {
   Gender,
   NuclearFamily,
   Person,
+  PublicBookRecord,
 } from './types/family';
 
 type AppView = 'book' | 'diagram' | 'books' | 'admin';
 
+function extractSharedSlugFromLocation(): string | null {
+  if (typeof window === 'undefined') return null;
+  const params = new URLSearchParams(window.location.search);
+  const querySlug = params.get('s');
+  if (querySlug) {
+    const normalized = normalizeShortSlug(querySlug);
+    return normalized && !validateShortSlug(normalized) ? normalized : null;
+  }
+  const pathname = window.location.pathname.replace(/^\/+|\/+$/g, '');
+  if (!pathname) return null;
+  const parts = pathname.split('/');
+  let rawCandidate = '';
+  if (parts.length === 2 && parts[0] === 's') {
+    rawCandidate = parts[1];
+  } else if (parts.length === 1 && !parts[0].includes('.')) {
+    rawCandidate = parts[0];
+  }
+  if (!rawCandidate) return null;
+  const normalized = normalizeShortSlug(rawCandidate);
+  if (!normalized || validateShortSlug(normalized)) return null;
+  return normalized;
+}
+
 export default function App() {
+  // Public Short-Link Shared Read-Only State
+  const [sharedSlug, setSharedSlug] = useState<string | null>(() => extractSharedSlugFromLocation());
+  const [sharedBook, setSharedBook] = useState<PublicBookRecord | null>(null);
+  const [sharedLoadState, setSharedLoadState] = useState<'idle' | 'loading' | 'ready' | 'not_found'>(
+    () => (extractSharedSlugFromLocation() ? 'loading' : 'idle')
+  );
+
   // Firebase Auth & RBAC Workspace State
   const [authReady, setAuthReady] = useState(false);
   const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [workspace, setWorkspace] = useState<WorkspaceSnapshot | null>(null);
-  const [activeView, setActiveView] = useState<AppView>('book');
+  const [activeView, setActiveView] = useState<AppView>(() =>
+    extractSharedSlugFromLocation() ? 'diagram' : 'book'
+  );
   const [activeCloudBook, setActiveCloudBook] = useState<CloudBookRecord | null>(null);
   const [hasUnsavedCloudChanges, setHasUnsavedCloudChanges] = useState(false);
   const [isWorkspaceBusy, setIsWorkspaceBusy] = useState(false);
@@ -90,6 +130,10 @@ export default function App() {
   const [isRegisterAdminOpen, setIsRegisterAdminOpen] = useState(false);
   const [isCreateBookOpen, setIsCreateBookOpen] = useState(false);
   const [isContributorsOpen, setIsContributorsOpen] = useState(false);
+  const [shortLinkModalTarget, setShortLinkModalTarget] = useState<{
+    book: CloudBookRecord;
+    currentSlug: string | null;
+  } | null>(null);
 
   // Book Viewer & Editor State
   const [book, setBook] = useState<FamilyBookData>(() => createInitialBookData());
@@ -130,6 +174,7 @@ export default function App() {
   const profilePhotoInputRef = useRef<HTMLInputElement | null>(null);
   const [activePhotoPersonId, setActivePhotoPersonId] = useState<string | null>(null);
 
+  const isSharedView = Boolean(sharedSlug);
   const isAppAdmin = isAppAdminUser(currentUser);
   const familyAdmin = workspace?.familyAdmin ?? null;
   const isFamilyAdmin = Boolean(familyAdmin);
@@ -142,7 +187,8 @@ export default function App() {
       !isBookOwner &&
       workspace?.memberships.some((m) => m.bookId === activeCloudBook.id)
   );
-  const canEditCurrentBook = !activeCloudBook || isBookOwner || isBookContributor || isAppAdmin;
+  const canEditCurrentBook =
+    !isSharedView && (!activeCloudBook || isBookOwner || isBookContributor || isAppAdmin);
 
   const applyBookToStage = useCallback((nextBook: FamilyBookData, cloudRecord: CloudBookRecord | null) => {
     setBook(nextBook);
@@ -192,20 +238,77 @@ export default function App() {
   );
 
   useEffect(() => {
+    if (!sharedSlug) return;
+    let cancelled = false;
+    setSharedLoadState('loading');
+    setIsEditMode(false);
+    loadPublicBookBySlug(sharedSlug)
+      .then((pub) => {
+        if (cancelled) return;
+        if (pub) {
+          setSharedBook(pub);
+          setSharedLoadState('ready');
+          applyBookToStage(pub, null);
+          setActiveView('diagram');
+          setStatusMessage(`Mode Baca Saja · /${pub.activeSlug}`);
+        } else {
+          setSharedBook(null);
+          setSharedLoadState('not_found');
+          setStatusMessage('Tautan silsilah tidak ditemukan');
+        }
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setSharedBook(null);
+        setSharedLoadState('not_found');
+        setStatusMessage('Tautan silsilah tidak dapat diakses');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [sharedSlug, applyBookToStage]);
+
+  useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, (user) => {
       setCurrentUser(user);
       setAuthReady(true);
       if (user) {
-        void refreshWorkspace(user, true);
+        void refreshWorkspace(user, !sharedSlug);
       } else {
         setWorkspace(null);
-        setActiveView('book');
-        applyBookToStage(createInitialBookData(), null);
-        setStatusMessage('Mode Contoh Lokal');
+        if (!sharedSlug) {
+          setActiveView('book');
+          applyBookToStage(createInitialBookData(), null);
+          setStatusMessage('Mode Contoh Lokal');
+        }
       }
     });
     return unsubscribe;
-  }, [applyBookToStage, refreshWorkspace]);
+  }, [applyBookToStage, refreshWorkspace, sharedSlug]);
+
+  const handleExitSharedMode = () => {
+    if (typeof window !== 'undefined') {
+      window.history.replaceState({}, '', '/');
+    }
+    setSharedSlug(null);
+    setSharedBook(null);
+    setSharedLoadState('idle');
+    setActiveView('book');
+    if (currentUser && workspace?.ownBook) {
+      applyBookToStage(workspace.ownBook, workspace.ownBook);
+      setStatusMessage(`Buku Anda: ${workspace.ownBook.bookTitle}`);
+    } else if (currentUser && workspace?.memberships.length) {
+      void loadBookById(workspace.memberships[0].bookId).then((b) => {
+        if (b) {
+          applyBookToStage(b, b);
+          setStatusMessage(`Kolaborasi Anggota: ${b.bookTitle}`);
+        }
+      });
+    } else {
+      applyBookToStage(createInitialBookData(), null);
+      setStatusMessage(currentUser ? 'Terhubung · Mode Contoh Lokal' : 'Mode Contoh Lokal');
+    }
+  };
 
   const currentFamily: NuclearFamily | undefined = book.families[currentFamilyId];
   const husband: Person | undefined = currentFamily?.husbandId
@@ -859,6 +962,38 @@ export default function App() {
         />
       )}
 
+      <ShortLinkModal
+        isOpen={Boolean(shortLinkModalTarget)}
+        book={shortLinkModalTarget?.book ?? null}
+        currentSlug={shortLinkModalTarget?.currentSlug ?? null}
+        isBusy={isWorkspaceBusy}
+        onClose={() => setShortLinkModalTarget(null)}
+        onSaveSlug={async (targetBook, nextSlug, prevSlug) => {
+          if (!currentUser) return;
+          setIsWorkspaceBusy(true);
+          try {
+            const savedSlug = await upsertBookShortLink(targetBook, nextSlug, prevSlug);
+            setShortLinkModalTarget({ book: targetBook, currentSlug: savedSlug });
+            await refreshWorkspace(currentUser, false);
+            setStatusMessage(`Link pendek aktif: /${savedSlug}`);
+          } finally {
+            setIsWorkspaceBusy(false);
+          }
+        }}
+        onDeleteSlug={async (targetBook, prevSlug) => {
+          if (!currentUser) return;
+          setIsWorkspaceBusy(true);
+          try {
+            await deleteBookShortLink(targetBook.id, prevSlug);
+            setShortLinkModalTarget({ book: targetBook, currentSlug: null });
+            await refreshWorkspace(currentUser, false);
+            setStatusMessage(`Link pendek untuk "${targetBook.bookTitle}" telah dihapus.`);
+          } finally {
+            setIsWorkspaceBusy(false);
+          }
+        }}
+      />
+
       {/* Top Bar: 3-Zone Editorial Contract */}
       <header className="bg-[#fbf9f5] border-b border-stone-300 px-6 py-3.5">
         <div className="max-w-7xl mx-auto flex items-center justify-between gap-8">
@@ -871,51 +1006,80 @@ export default function App() {
           </button>
 
           <nav className="flex items-center gap-6 text-sm font-medium text-stone-600 overflow-x-auto">
-            <button
-              type="button"
-              onClick={() => setActiveView('book')}
-              className={`py-1 border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                activeView === 'book'
-                  ? 'border-[#78350f] text-stone-900'
-                  : 'border-transparent hover:text-stone-900'
-              }`}
-            >
-              Halaman Buku
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveView('diagram')}
-              className={`py-1 border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                activeView === 'diagram'
-                  ? 'border-[#78350f] text-stone-900'
-                  : 'border-transparent hover:text-stone-900'
-              }`}
-            >
-              Bagan Struktur
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveView('books')}
-              className={`py-1 border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                activeView === 'books'
-                  ? 'border-[#78350f] text-stone-900'
-                  : 'border-transparent hover:text-stone-900'
-              }`}
-            >
-              Daftar Buku
-            </button>
-            {isAppAdmin && (
-              <button
-                type="button"
-                onClick={() => setActiveView('admin')}
-                className={`py-1 border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  activeView === 'admin'
-                    ? 'border-[#78350f] text-stone-900'
-                    : 'border-transparent hover:text-stone-900'
-                }`}
-              >
-                Panel Admin
-              </button>
+            {isSharedView ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setActiveView('diagram')}
+                  className={`py-1 border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    activeView === 'diagram'
+                      ? 'border-[#78350f] text-stone-900'
+                      : 'border-transparent hover:text-stone-900'
+                  }`}
+                >
+                  Bagan Struktur
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveView('book')}
+                  className={`py-1 border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    activeView === 'book'
+                      ? 'border-[#78350f] text-stone-900'
+                      : 'border-transparent hover:text-stone-900'
+                  }`}
+                >
+                  Halaman Buku
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setActiveView('book')}
+                  className={`py-1 border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    activeView === 'book'
+                      ? 'border-[#78350f] text-stone-900'
+                      : 'border-transparent hover:text-stone-900'
+                  }`}
+                >
+                  Halaman Buku
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveView('diagram')}
+                  className={`py-1 border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    activeView === 'diagram'
+                      ? 'border-[#78350f] text-stone-900'
+                      : 'border-transparent hover:text-stone-900'
+                  }`}
+                >
+                  Bagan Struktur
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveView('books')}
+                  className={`py-1 border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    activeView === 'books'
+                      ? 'border-[#78350f] text-stone-900'
+                      : 'border-transparent hover:text-stone-900'
+                  }`}
+                >
+                  Daftar Buku
+                </button>
+                {isAppAdmin && (
+                  <button
+                    type="button"
+                    onClick={() => setActiveView('admin')}
+                    className={`py-1 border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      activeView === 'admin'
+                        ? 'border-[#78350f] text-stone-900'
+                        : 'border-transparent hover:text-stone-900'
+                    }`}
+                  >
+                    Panel Admin
+                  </button>
+                )}
+              </>
             )}
           </nav>
 
@@ -947,106 +1111,181 @@ export default function App() {
       {/* Workspace Identity & Role Action Strip */}
       <div className="bg-[#f2ede3] border-b border-stone-300/80 px-6 py-3">
         <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-4">
-          <div className="flex flex-wrap items-center gap-2 text-xs text-stone-600">
-            <span className="font-semibold text-stone-900">{userRoleLabel}</span>
-            {currentUser?.email && (
-              <>
+          {isSharedView ? (
+            <>
+              <div className="flex flex-wrap items-center gap-2 text-xs text-stone-600">
+                <span className="font-semibold text-stone-900">Mode Baca Saja (Publik)</span>
                 <span aria-hidden="true">·</span>
-                <span>{currentUser.email}</span>
-              </>
-            )}
-            <span aria-hidden="true">·</span>
-            <span>{statusMessage}</span>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            {/* Untuk user login yang belum Admin Keluarga (termasuk Anggota Kolaborator) */}
-            {currentUser && !isFamilyAdmin && !isAppAdmin && (
+                <span className="font-mono text-stone-800">/{sharedSlug}</span>
+                {sharedBook && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span>Disusun oleh {sharedBook.ownerName}</span>
+                  </>
+                )}
+                <span aria-hidden="true">·</span>
+                <span>Tampilan utuh tanpa izin edit</span>
+              </div>
               <button
                 type="button"
-                onClick={() => setIsRegisterAdminOpen(true)}
-                className="px-3.5 py-1.5 rounded-lg bg-[#78350f] hover:bg-[#5f2a0c] text-amber-50 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+                onClick={handleExitSharedMode}
+                className="px-3.5 py-1.5 rounded-lg border border-stone-300 bg-white hover:bg-stone-100 text-stone-800 text-xs font-medium cursor-pointer whitespace-nowrap shrink-0"
               >
-                <KeyRound className="w-3.5 h-3.5" /> Daftar Admin Keluarga
+                Buka Aplikasi Utama
               </button>
-            )}
+            </>
+          ) : (
+            <>
+              <div className="flex flex-wrap items-center gap-2 text-xs text-stone-600">
+                <span className="font-semibold text-stone-900">{userRoleLabel}</span>
+                {currentUser?.email && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span>{currentUser.email}</span>
+                  </>
+                )}
+                <span aria-hidden="true">·</span>
+                <span>{statusMessage}</span>
+              </div>
 
-            {/* Jika Admin Aplikasi ingin punya buku sendiri juga */}
-            {currentUser && isAppAdmin && !isFamilyAdmin && (
-              <button
-                type="button"
-                disabled={isWorkspaceBusy}
-                onClick={async () => {
-                  await activateAppAdminAsFamilyAdmin(currentUser);
-                  await refreshWorkspace(currentUser, false);
-                  setIsCreateBookOpen(true);
-                }}
-                className="px-3.5 py-1.5 rounded-lg bg-[#78350f] hover:bg-[#5f2a0c] text-amber-50 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
-              >
-                <BookPlus className="w-3.5 h-3.5" /> Buat Buku Silsilah Baru
-              </button>
-            )}
-
-            {/* Admin Keluarga yang belum membuat 1 bukunya */}
-            {currentUser && isFamilyAdmin && !familyAdmin?.bookId && (
-              <button
-                type="button"
-                onClick={() => setIsCreateBookOpen(true)}
-                className="px-4 py-1.5 rounded-lg bg-[#78350f] hover:bg-[#5f2a0c] text-amber-50 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
-              >
-                <BookPlus className="w-3.5 h-3.5" /> Buat Buku Silsilah Baru
-              </button>
-            )}
-
-            {/* Admin Keluarga yang sudah punya 1 buku */}
-            {currentUser && isFamilyAdmin && familyAdmin?.bookId && (
-              <>
-                <span className="text-xs text-stone-600 px-2">Kuota Buku: 1 / 1</span>
-                {isBookOwner && (
+              <div className="flex flex-wrap items-center gap-2">
+                {/* Untuk user login yang belum Admin Keluarga (termasuk Anggota Kolaborator) */}
+                {currentUser && !isFamilyAdmin && !isAppAdmin && (
                   <button
                     type="button"
-                    onClick={() => setIsContributorsOpen(true)}
-                    className="px-3 py-1.5 rounded-lg border border-stone-300 bg-white hover:bg-stone-100 text-stone-800 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+                    onClick={() => setIsRegisterAdminOpen(true)}
+                    className="px-3.5 py-1.5 rounded-lg bg-[#78350f] hover:bg-[#5f2a0c] text-amber-50 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
                   >
-                    <Users className="w-3.5 h-3.5" /> Anggota Tim ({workspace?.ownBookMembers.length || 0})
+                    <KeyRound className="w-3.5 h-3.5" /> Daftar Admin Keluarga
                   </button>
                 )}
-              </>
-            )}
 
-            {/* Tombol Simpan Cloud saat membuka Buku Cloud */}
-            {currentUser && activeCloudBook && canEditCurrentBook && (
-              <button
-                type="button"
-                disabled={isWorkspaceBusy}
-                onClick={() => void handleSaveCloudBook()}
-                className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0 ${
-                  hasUnsavedCloudChanges
-                    ? 'bg-[#14532d] hover:bg-emerald-900 text-white'
-                    : 'border border-stone-300 bg-white hover:bg-stone-100 text-stone-800'
-                }`}
-              >
-                <Save className="w-3.5 h-3.5" />
-                {hasUnsavedCloudChanges ? 'Simpan Perubahan Cloud *' : 'Simpan Cloud'}
-              </button>
-            )}
-          </div>
+                {/* Jika Admin Aplikasi ingin punya buku sendiri juga */}
+                {currentUser && isAppAdmin && !isFamilyAdmin && (
+                  <button
+                    type="button"
+                    disabled={isWorkspaceBusy}
+                    onClick={async () => {
+                      await activateAppAdminAsFamilyAdmin(currentUser);
+                      await refreshWorkspace(currentUser, false);
+                      setIsCreateBookOpen(true);
+                    }}
+                    className="px-3.5 py-1.5 rounded-lg bg-[#78350f] hover:bg-[#5f2a0c] text-amber-50 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
+                  >
+                    <BookPlus className="w-3.5 h-3.5" /> Buat Buku Silsilah Baru
+                  </button>
+                )}
+
+                {/* Admin Keluarga yang belum membuat 1 bukunya */}
+                {currentUser && isFamilyAdmin && !familyAdmin?.bookId && (
+                  <button
+                    type="button"
+                    onClick={() => setIsCreateBookOpen(true)}
+                    className="px-4 py-1.5 rounded-lg bg-[#78350f] hover:bg-[#5f2a0c] text-amber-50 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    <BookPlus className="w-3.5 h-3.5" /> Buat Buku Silsilah Baru
+                  </button>
+                )}
+
+                {/* Admin Keluarga yang sudah punya 1 buku */}
+                {currentUser && isFamilyAdmin && familyAdmin?.bookId && (
+                  <>
+                    <span className="text-xs text-stone-600 px-2">Kuota Buku: 1 / 1</span>
+                    {workspace?.ownBook && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (workspace.ownBook) {
+                            setShortLinkModalTarget({
+                              book: workspace.ownBook,
+                              currentSlug: workspace.ownShortLink?.slug ?? null,
+                            });
+                          }
+                        }}
+                        className="px-3 py-1.5 rounded-lg border border-[#78350f]/40 bg-white hover:bg-stone-100 text-[#78350f] text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+                      >
+                        <Link2 className="w-3.5 h-3.5" />
+                        {workspace.ownShortLink
+                          ? `Link: /${workspace.ownShortLink.slug}`
+                          : 'Buat Link Pendek'}
+                      </button>
+                    )}
+                    {isBookOwner && (
+                      <button
+                        type="button"
+                        onClick={() => setIsContributorsOpen(true)}
+                        className="px-3 py-1.5 rounded-lg border border-stone-300 bg-white hover:bg-stone-100 text-stone-800 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+                      >
+                        <Users className="w-3.5 h-3.5" /> Anggota Tim ({workspace?.ownBookMembers.length || 0})
+                      </button>
+                    )}
+                  </>
+                )}
+
+                {/* Tombol Simpan Cloud saat membuka Buku Cloud */}
+                {currentUser && activeCloudBook && canEditCurrentBook && (
+                  <button
+                    type="button"
+                    disabled={isWorkspaceBusy}
+                    onClick={() => void handleSaveCloudBook()}
+                    className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0 ${
+                      hasUnsavedCloudChanges
+                        ? 'bg-[#14532d] hover:bg-emerald-900 text-white'
+                        : 'border border-stone-300 bg-white hover:bg-stone-100 text-stone-800'
+                    }`}
+                  >
+                    <Save className="w-3.5 h-3.5" />
+                    {hasUnsavedCloudChanges ? 'Simpan Perubahan Cloud *' : 'Simpan Cloud'}
+                  </button>
+                )}
+              </div>
+            </>
+          )}
         </div>
       </div>
 
       {/* Main Content */}
       <main className="flex-1 max-w-7xl w-full mx-auto p-4 md:p-8">
-        {activeView === 'admin' && isAppAdmin && workspace?.appAdminData ? (
+        {isSharedView && sharedLoadState === 'loading' ? (
+          <div className="max-w-xl mx-auto my-12 p-8 rounded-xl bg-[#fbf9f5] border border-stone-200 text-center space-y-2">
+            <p className="text-xs uppercase tracking-widest text-stone-500">Memuat Arsip</p>
+            <h2 className="font-serif text-2xl font-semibold text-stone-900">
+              Membuka Struktur Silsilah Keluarga...
+            </h2>
+          </div>
+        ) : isSharedView && sharedLoadState === 'not_found' ? (
+          <div className="max-w-xl mx-auto my-12 p-8 rounded-xl bg-[#fbf9f5] border border-stone-300 text-center space-y-4">
+            <p className="text-xs uppercase tracking-widest text-stone-500">Tautan Tidak Aktif</p>
+            <h2 className="font-serif text-2xl font-semibold text-stone-900">
+              Link Silsilah Tidak Ditemukan
+            </h2>
+            <p className="text-sm text-stone-600 leading-relaxed">
+              Tautan pendek <span className="font-mono text-stone-900">/{sharedSlug}</span> tidak
+              tersedia atau sudah dihapus oleh Admin Keluarga.
+            </p>
+            <button
+              type="button"
+              onClick={handleExitSharedMode}
+              className="px-5 py-2.5 rounded-lg bg-[#78350f] hover:bg-[#5f2a0c] text-amber-50 text-xs font-semibold cursor-pointer whitespace-nowrap"
+            >
+              Kembali ke Aplikasi Utama
+            </button>
+          </div>
+        ) : activeView === 'admin' && isAppAdmin && workspace?.appAdminData ? (
           <AppAdminPanel
             requests={workspace.appAdminData.requests}
             familyAdmins={workspace.appAdminData.familyAdmins}
             invites={workspace.appAdminData.invites}
             codes={workspace.appAdminData.codes}
             books={workspace.appAdminData.books}
+            shortLinks={workspace.appAdminData.shortLinks}
             isBusy={isWorkspaceBusy}
             onRefresh={async () => {
               if (currentUser) await refreshWorkspace(currentUser, false);
             }}
+            onManageShortLink={(targetBook, currentSlug) =>
+              setShortLinkModalTarget({ book: targetBook, currentSlug })
+            }
             onApproveRequest={async (req: AdminRequestRecord) => {
               if (!currentUser) return;
               setIsWorkspaceBusy(true);
@@ -1212,7 +1451,31 @@ export default function App() {
                       >
                         Kelola Anggota Tim
                       </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (workspace.ownBook) {
+                            setShortLinkModalTarget({
+                              book: workspace.ownBook,
+                              currentSlug: workspace.ownShortLink?.slug ?? null,
+                            });
+                          }
+                        }}
+                        className="px-4 py-2 rounded-lg border border-[#78350f]/40 bg-white hover:bg-stone-100 text-[#78350f] text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                      >
+                        <Link2 className="w-3.5 h-3.5" />
+                        {workspace.ownShortLink ? 'Atur Link Pendek' : 'Buat Link Pendek'}
+                      </button>
                     </div>
+                    {workspace.ownShortLink && (
+                      <p className="text-xs text-emerald-800 font-medium break-all">
+                        Link publik aktif:{' '}
+                        <span className="font-mono">
+                          {typeof window !== 'undefined' ? window.location.origin : ''}/
+                          {workspace.ownShortLink.slug}
+                        </span>
+                      </p>
+                    )}
                     <p className="text-[11px] text-stone-500">
                       Aturan aktif: 1 akun Admin Keluarga maksimal memiliki 1 buku silsilah.
                     </p>
@@ -1360,12 +1623,12 @@ export default function App() {
               </div>
             )}
 
-            {/* Judul Buku Aktif + Toolbar Drive & Mode Edit */}
+                {/* Judul Buku Aktif + Toolbar Drive & Mode Edit */}
             <div className="flex flex-wrap items-center justify-between gap-4 bg-[#fbf9f5] border border-stone-200 rounded-xl px-5 py-3.5">
               <div className="flex items-center gap-3 min-w-0">
                 <BookOpen className="w-5 h-5 text-[#78350f] shrink-0" />
                 <div className="min-w-0">
-                  {isEditMode && (!activeCloudBook || isBookOwner || isAppAdmin) ? (
+                  {isEditMode && canEditCurrentBook && (!activeCloudBook || isBookOwner || isAppAdmin) ? (
                     <input
                       type="text"
                       value={book.bookTitle}
@@ -1380,25 +1643,29 @@ export default function App() {
                     </h1>
                   )}
                   <p className="text-xs text-stone-500">
-                    {activeCloudBook
-                      ? `Buku Cloud · Pemilik: ${activeCloudBook.ownerName}`
-                      : 'Buku Contoh / Lokal'}
+                    {isSharedView && sharedBook
+                      ? `Tautan Publik (Baca Saja) · Disusun oleh ${sharedBook.ownerName}`
+                      : activeCloudBook
+                        ? `Buku Cloud · Pemilik: ${activeCloudBook.ownerName}`
+                        : 'Buku Contoh / Lokal'}
                   </p>
                 </div>
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => void connectGoogleDrive(false)}
-                  disabled={isDriveSyncing}
-                  className="px-3 py-1.5 rounded-lg border border-stone-300 bg-white hover:bg-stone-100 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap"
-                >
-                  <Cloud className="w-3.5 h-3.5 text-[#78350f]" />
-                  {driveAccessToken ? 'Drive Terhubung' : 'Hubungkan Drive'}
-                </button>
+                {!isSharedView && (
+                  <button
+                    type="button"
+                    onClick={() => void connectGoogleDrive(false)}
+                    disabled={isDriveSyncing}
+                    className="px-3 py-1.5 rounded-lg border border-stone-300 bg-white hover:bg-stone-100 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                  >
+                    <Cloud className="w-3.5 h-3.5 text-[#78350f]" />
+                    {driveAccessToken ? 'Drive Terhubung' : 'Hubungkan Drive'}
+                  </button>
+                )}
 
-                {driveAccessToken && (
+                {!isSharedView && driveAccessToken && (
                   <>
                     <button
                       type="button"
@@ -1427,7 +1694,7 @@ export default function App() {
                   <Download className="w-3.5 h-3.5" /> Export JSON
                 </button>
 
-                {(!activeCloudBook || isBookOwner || isAppAdmin) && (
+                {!isSharedView && (!activeCloudBook || isBookOwner || isAppAdmin) && (
                   <button
                     type="button"
                     onClick={() => importJsonInputRef.current?.click()}

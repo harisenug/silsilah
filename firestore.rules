@@ -177,6 +177,45 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    function isValidSlug(slug) {
+      return slug is string
+        && slug.size() >= 3
+        && slug.size() <= 60
+        && slug.matches('^[a-z0-9]+(-[a-z0-9]+)*$')
+        && !(slug in [
+          'assets', 'src', 'api', 'public', 'admin', 'login', 'logout',
+          'app', 'books', 'book', 'diagram', 's', 'k', 'favicon',
+          'robots', 'sitemap', 'manifest', 'index'
+        ]);
+    }
+
+    function isValidShortLink(data, slug) {
+      return data.keys().hasAll(['slug', 'bookId', 'ownerUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['slug', 'bookId', 'ownerUid', 'createdAt', 'updatedAt'])
+        && isValidSlug(data.slug)
+        && data.slug == slug
+        && data.bookId is string && isValidId(data.bookId)
+        && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPublicBook(data, bookId) {
+      return data.keys().hasAll(['id', 'bookId', 'activeSlug', 'ownerUid', 'ownerName', 'bookTitle', 'rootFamilyId', 'people', 'families', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'bookId', 'activeSlug', 'ownerUid', 'ownerName', 'bookTitle', 'rootFamilyId', 'people', 'families', 'createdAt', 'updatedAt'])
+        && data.id is string && data.id == bookId && isValidId(data.id)
+        && data.bookId is string && data.bookId == bookId && isValidId(data.bookId)
+        && isValidSlug(data.activeSlug)
+        && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128
+        && data.ownerName is string && data.ownerName.size() >= 1 && data.ownerName.size() <= 120
+        && data.bookTitle is string && data.bookTitle.size() >= 1 && data.bookTitle.size() <= 160
+        && data.rootFamilyId is string && data.rootFamilyId.size() >= 1 && data.rootFamilyId.size() <= 128
+        && data.people is map && data.people.size() <= 2000
+        && data.families is map && data.families.size() <= 1000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // --- Collection Rules ---
 
     match /users/{userId} {
@@ -449,6 +488,121 @@ service cloud.firestore {
         && (
           existing().ownerUid == request.auth.uid
           || isAppAdmin()
+        );
+    }
+
+    match /shortLinks/{slug} {
+      allow get: if isValidSlug(slug);
+      allow list: if isAppAdmin()
+        || (isVerifiedUser() && resource.data.ownerUid == request.auth.uid);
+      allow create: if isVerifiedUser()
+        && isValidSlug(slug)
+        && isValidShortLink(incoming(), slug)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          (
+            isAppAdmin()
+            && exists(/databases/$(database)/documents/books/$(incoming().bookId))
+            && incoming().ownerUid == get(/databases/$(database)/documents/books/$(incoming().bookId)).data.ownerUid
+          )
+          || (
+            isBookOwner(incoming().bookId)
+            && incoming().ownerUid == request.auth.uid
+            && exists(/databases/$(database)/documents/familyAdmins/$(request.auth.uid))
+          )
+        )
+        && existsAfter(/databases/$(database)/documents/publicBooks/$(incoming().bookId))
+        && getAfter(/databases/$(database)/documents/publicBooks/$(incoming().bookId)).data.activeSlug == slug;
+      allow update: if false;
+      allow delete: if isVerifiedUser()
+        && isValidSlug(slug)
+        && (
+          isAppAdmin()
+          || (
+            existing().ownerUid == request.auth.uid
+            && exists(/databases/$(database)/documents/familyAdmins/$(request.auth.uid))
+          )
+        );
+    }
+
+    match /publicBooks/{bookId} {
+      allow get: if isValidId(bookId)
+        && (
+          isAppAdmin()
+          || isBookOwner(bookId)
+          || isBookMember(bookId)
+          || (
+            resource != null
+            && existing().activeSlug is string
+            && isValidSlug(existing().activeSlug)
+            && exists(/databases/$(database)/documents/shortLinks/$(existing().activeSlug))
+            && get(/databases/$(database)/documents/shortLinks/$(existing().activeSlug)).data.bookId == bookId
+          )
+        );
+      allow list: if isAppAdmin();
+      allow create: if isVerifiedUser()
+        && isValidId(bookId)
+        && isValidPublicBook(incoming(), bookId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          (
+            isAppAdmin()
+            && exists(/databases/$(database)/documents/books/$(bookId))
+            && incoming().ownerUid == get(/databases/$(database)/documents/books/$(bookId)).data.ownerUid
+          )
+          || (
+            isBookOwner(bookId)
+            && incoming().ownerUid == request.auth.uid
+            && exists(/databases/$(database)/documents/familyAdmins/$(request.auth.uid))
+          )
+        )
+        && existsAfter(/databases/$(database)/documents/shortLinks/$(incoming().activeSlug))
+        && getAfter(/databases/$(database)/documents/shortLinks/$(incoming().activeSlug)).data.bookId == bookId;
+      allow update: if isVerifiedUser()
+        && isValidId(bookId)
+        && isValidPublicBook(incoming(), bookId)
+        && incoming().id == existing().id
+        && incoming().bookId == existing().bookId
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (
+            isAppAdmin()
+            && existsAfter(/databases/$(database)/documents/shortLinks/$(incoming().activeSlug))
+            && getAfter(/databases/$(database)/documents/shortLinks/$(incoming().activeSlug)).data.bookId == bookId
+          )
+          || (
+            isBookOwner(bookId)
+            && exists(/databases/$(database)/documents/familyAdmins/$(request.auth.uid))
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'activeSlug', 'ownerName', 'bookTitle', 'rootFamilyId', 'people', 'families', 'updatedAt'
+            ])
+            && existsAfter(/databases/$(database)/documents/shortLinks/$(incoming().activeSlug))
+            && getAfter(/databases/$(database)/documents/shortLinks/$(incoming().activeSlug)).data.bookId == bookId
+          )
+          || (
+            isBookMember(bookId)
+            && incoming().activeSlug == existing().activeSlug
+            && incoming().ownerName == existing().ownerName
+            && incoming().bookTitle == existing().bookTitle
+            && incoming().rootFamilyId == existing().rootFamilyId
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'people', 'families', 'updatedAt'
+            ])
+            && exists(/databases/$(database)/documents/shortLinks/$(existing().activeSlug))
+          )
+        );
+      allow delete: if isVerifiedUser()
+        && isValidId(bookId)
+        && (
+          isAppAdmin()
+          || (
+            isBookOwner(bookId)
+            && exists(/databases/$(database)/documents/familyAdmins/$(request.auth.uid))
+          )
         );
     }
   }

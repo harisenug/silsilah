@@ -23,10 +23,57 @@ import {
   FamilyBookData,
   NuclearFamily,
   Person,
+  PublicBookRecord,
+  ShortLinkRecord,
 } from '../types/family';
 
 export const normalizeEmail = (email: string) => email.trim().toLowerCase();
 export const normalizeCode = (code: string) => code.trim().toUpperCase();
+
+const RESERVED_SHORT_SLUGS = new Set([
+  'assets',
+  'src',
+  'api',
+  'public',
+  'admin',
+  'login',
+  'logout',
+  'app',
+  'books',
+  'book',
+  'diagram',
+  's',
+  'k',
+  'favicon',
+  'robots',
+  'sitemap',
+  'manifest',
+  'index',
+]);
+
+export const normalizeShortSlug = (input: string): string =>
+  input
+    .trim()
+    .replace(/^\/+|\/+$/g, '')
+    .toLowerCase()
+    .replace(/[_\s]+/g, '-')
+    .replace(/[^a-z0-9-]/g, '')
+    .replace(/-+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 60);
+
+export const validateShortSlug = (slug: string): string | null => {
+  if (slug.length < 3 || slug.length > 60) {
+    return 'Nama link pendek harus 3–60 karakter (huruf kecil, angka, atau tanda "-").';
+  }
+  if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(slug)) {
+    return 'Link pendek hanya boleh huruf kecil, angka, dan tanda "-" di tengah.';
+  }
+  if (RESERVED_SHORT_SLUGS.has(slug)) {
+    return 'Nama link tersebut dipesan oleh sistem. Silakan gunakan nama keluarga Anda.';
+  }
+  return null;
+};
 
 export const isAppAdminUser = (user: User | null): boolean =>
   Boolean(user?.email && user.emailVerified && normalizeEmail(user.email) === APP_ADMIN_EMAIL);
@@ -126,6 +173,7 @@ export interface WorkspaceSnapshot {
   adminRequest: AdminRequestRecord | null;
   ownBook: CloudBookRecord | null;
   ownBookMembers: BookMemberRecord[];
+  ownShortLink: ShortLinkRecord | null;
   memberships: BookMembershipRecord[];
   appAdminData: {
     requests: AdminRequestRecord[];
@@ -133,6 +181,7 @@ export interface WorkspaceSnapshot {
     invites: FamilyAdminInviteRecord[];
     codes: AdminCodeRecord[];
     books: CloudBookRecord[];
+    shortLinks: ShortLinkRecord[];
   } | null;
 }
 
@@ -217,15 +266,21 @@ export async function fetchWorkspaceSnapshot(user: User): Promise<WorkspaceSnaps
 
   let ownBook: CloudBookRecord | null = null;
   let ownBookMembers: BookMemberRecord[] = [];
+  let ownShortLink: ShortLinkRecord | null = null;
   if (familyAdmin?.bookId) {
     try {
       const bookSnap = await getDoc(doc(db, 'books', familyAdmin.bookId));
       if (bookSnap.exists()) {
         ownBook = docToCloudBook(bookSnap.id, bookSnap.data() as Record<string, unknown>);
-        const membersSnap = await getDocs(
-          query(collection(db, 'books', familyAdmin.bookId, 'members'), limit(100))
-        );
+        const [membersSnap, shortLinkSnap] = await Promise.all([
+          getDocs(query(collection(db, 'books', familyAdmin.bookId, 'members'), limit(100))),
+          getDocs(query(collection(db, 'shortLinks'), where('ownerUid', '==', user.uid), limit(5))),
+        ]);
         ownBookMembers = membersSnap.docs.map((d) => d.data() as BookMemberRecord);
+        const matchingLink = shortLinkSnap.docs
+          .map((d) => d.data() as ShortLinkRecord)
+          .find((l) => l.bookId === familyAdmin?.bookId);
+        ownShortLink = matchingLink ?? null;
       }
     } catch (error) {
       handleFirestoreError(error, OperationType.GET, `books/${familyAdmin.bookId}`);
@@ -250,15 +305,23 @@ export async function fetchWorkspaceSnapshot(user: User): Promise<WorkspaceSnaps
   let appAdminData: WorkspaceSnapshot['appAdminData'] = null;
   if (isAppAdminUser(user)) {
     try {
-      const [reqListSnap, faListSnap, invitesSnap, adminCodesSnap, accessCodesSnap, booksSnap] =
-        await Promise.all([
-          getDocs(query(collection(db, 'adminRequests'), limit(50))),
-          getDocs(query(collection(db, 'familyAdmins'), limit(50))),
-          getDocs(query(collection(db, 'familyAdminInvites'), limit(50))),
-          getDocs(query(collection(db, 'adminCodes'), limit(50))),
-          getDocs(query(collection(db, 'accessCodes'), limit(50))),
-          getDocs(query(collection(db, 'books'), limit(50))),
-        ]);
+      const [
+        reqListSnap,
+        faListSnap,
+        invitesSnap,
+        adminCodesSnap,
+        accessCodesSnap,
+        booksSnap,
+        shortLinksSnap,
+      ] = await Promise.all([
+        getDocs(query(collection(db, 'adminRequests'), limit(50))),
+        getDocs(query(collection(db, 'familyAdmins'), limit(50))),
+        getDocs(query(collection(db, 'familyAdminInvites'), limit(50))),
+        getDocs(query(collection(db, 'adminCodes'), limit(50))),
+        getDocs(query(collection(db, 'accessCodes'), limit(50))),
+        getDocs(query(collection(db, 'books'), limit(50))),
+        getDocs(query(collection(db, 'shortLinks'), limit(50))),
+      ]);
 
       const usageMap = new Map<string, number>();
       accessCodesSnap.docs.forEach((d) => {
@@ -280,6 +343,7 @@ export async function fetchWorkspaceSnapshot(user: User): Promise<WorkspaceSnaps
         books: booksSnap.docs.map((d) =>
           docToCloudBook(d.id, d.data() as Record<string, unknown>)
         ),
+        shortLinks: shortLinksSnap.docs.map((d) => d.data() as ShortLinkRecord),
       };
     } catch (error) {
       handleFirestoreError(error, OperationType.LIST, 'admin-console');
@@ -291,6 +355,7 @@ export async function fetchWorkspaceSnapshot(user: User): Promise<WorkspaceSnaps
     adminRequest,
     ownBook,
     ownBookMembers,
+    ownShortLink,
     memberships,
     appAdminData,
   };
@@ -482,8 +547,22 @@ export async function saveBookToCloud(
   }
 
   try {
+    const publicBookRef = doc(db, 'publicBooks', bookId);
+    const pubSnap = await getDoc(publicBookRef);
     const batch = writeBatch(db);
     batch.update(bookRef, updatePayload);
+    if (pubSnap.exists()) {
+      const publicUpdate: Record<string, unknown> = {
+        people: clean.people,
+        families: clean.families,
+        updatedAt: serverTimestamp(),
+      };
+      if (isBookOwner) {
+        publicUpdate.bookTitle = clean.bookTitle;
+        publicUpdate.rootFamilyId = clean.rootFamilyId;
+      }
+      batch.update(publicBookRef, publicUpdate);
+    }
     await batch.commit();
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `books/${bookId}`);
@@ -801,5 +880,145 @@ export async function removeFamilyAdminInviteByAppAdmin(inviteEmail: string): Pr
     await batch.commit();
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, `familyAdminInvites/${emailLower}`);
+  }
+}
+
+// --- Custom Short Link & Public Read-Only Sharing ---
+
+export async function loadPublicBookBySlug(rawSlug: string): Promise<PublicBookRecord | null> {
+  const slug = normalizeShortSlug(rawSlug);
+  if (validateShortSlug(slug)) return null;
+
+  try {
+    const linkSnap = await getDoc(doc(db, 'shortLinks', slug));
+    if (!linkSnap.exists()) return null;
+    const linkData = linkSnap.data() as ShortLinkRecord;
+    const pubSnap = await getDoc(doc(db, 'publicBooks', linkData.bookId));
+    if (!pubSnap.exists()) return null;
+    const raw = pubSnap.data() as Record<string, unknown>;
+    return {
+      id: pubSnap.id,
+      bookId: String(raw.bookId || linkData.bookId),
+      activeSlug: String(raw.activeSlug || slug),
+      ownerUid: String(raw.ownerUid || linkData.ownerUid),
+      ownerName: String(raw.ownerName || 'Admin Keluarga'),
+      bookTitle: String(raw.bookTitle || 'Buku Silsilah Keluarga'),
+      rootFamilyId: String(raw.rootFamilyId || 'fam-1'),
+      updatedAt:
+        typeof raw.updatedAt === 'string' ? raw.updatedAt : new Date().toISOString(),
+      people: (raw.people as Record<string, Person>) || {},
+      families: (raw.families as Record<string, NuclearFamily>) || {},
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, `shortLinks/${slug}`);
+  }
+}
+
+export async function upsertBookShortLink(
+  book: CloudBookRecord,
+  customSlug: string,
+  existingSlug?: string | null
+): Promise<string> {
+  const nextSlug = normalizeShortSlug(customSlug);
+  const validationErr = validateShortSlug(nextSlug);
+  if (validationErr) {
+    throw new Error(validationErr);
+  }
+
+  const publicBookRef = doc(db, 'publicBooks', book.id);
+  let pubSnap;
+  try {
+    pubSnap = await getDoc(publicBookRef);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, `publicBooks/${book.id}`);
+  }
+
+  const prevSlugFromPub = pubSnap.exists()
+    ? normalizeShortSlug(String((pubSnap.data() as { activeSlug?: string }).activeSlug || ''))
+    : '';
+  const prevSlug = normalizeShortSlug(existingSlug || prevSlugFromPub);
+
+  if (nextSlug !== prevSlug) {
+    let existingLinkSnap;
+    try {
+      existingLinkSnap = await getDoc(doc(db, 'shortLinks', nextSlug));
+    } catch (error) {
+      handleFirestoreError(error, OperationType.GET, `shortLinks/${nextSlug}`);
+    }
+    if (existingLinkSnap.exists()) {
+      const existingData = existingLinkSnap.data() as ShortLinkRecord;
+      if (existingData.bookId !== book.id) {
+        throw new Error(
+          `Link "/${nextSlug}" sudah digunakan keluarga lain. Silakan pilih kata lain.`
+        );
+      }
+    }
+  }
+
+  const clean = sanitizeBookPayload(book);
+  const batch = writeBatch(db);
+
+  if (prevSlug && prevSlug !== nextSlug) {
+    batch.delete(doc(db, 'shortLinks', prevSlug));
+  }
+  if (nextSlug !== prevSlug) {
+    batch.set(doc(db, 'shortLinks', nextSlug), {
+      slug: nextSlug,
+      bookId: book.id,
+      ownerUid: book.ownerUid,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  }
+
+  const publicPayload = {
+    id: book.id,
+    bookId: book.id,
+    activeSlug: nextSlug,
+    ownerUid: book.ownerUid,
+    ownerName: (book.ownerName || 'Admin Keluarga').slice(0, 120),
+    bookTitle: clean.bookTitle,
+    rootFamilyId: clean.rootFamilyId,
+    people: clean.people,
+    families: clean.families,
+    updatedAt: serverTimestamp(),
+  };
+
+  if (!pubSnap.exists()) {
+    batch.set(publicBookRef, {
+      ...publicPayload,
+      createdAt: serverTimestamp(),
+    });
+  } else {
+    batch.update(publicBookRef, publicPayload);
+  }
+
+  try {
+    await batch.commit();
+    return nextSlug;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `shortLinks/${nextSlug}`);
+  }
+}
+
+export async function deleteBookShortLink(
+  bookId: string,
+  existingSlug: string
+): Promise<void> {
+  const prevSlug = normalizeShortSlug(existingSlug);
+  const publicBookRef = doc(db, 'publicBooks', bookId);
+
+  try {
+    const pubSnap = await getDoc(publicBookRef);
+    const batch = writeBatch(db);
+    if (prevSlug) {
+      batch.delete(doc(db, 'shortLinks', prevSlug));
+    }
+    if (pubSnap.exists()) {
+      batch.delete(publicBookRef);
+    }
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `shortLinks/${prevSlug}`);
   }
 }

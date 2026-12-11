@@ -3,6 +3,7 @@ import {
   Check,
   Copy,
   KeyRound,
+  Link2,
   Plus,
   Power,
   RefreshCw,
@@ -18,6 +19,7 @@ import {
   CloudBookRecord,
   FamilyAdminInviteRecord,
   FamilyAdminRecord,
+  ShortLinkRecord,
 } from '../types/family';
 
 interface AppAdminPanelProps {
@@ -26,6 +28,7 @@ interface AppAdminPanelProps {
   invites: FamilyAdminInviteRecord[];
   codes: AdminCodeRecord[];
   books: CloudBookRecord[];
+  shortLinks: ShortLinkRecord[];
   isBusy: boolean;
   onRefresh: () => Promise<void>;
   onApproveRequest: (req: AdminRequestRecord) => Promise<void>;
@@ -37,6 +40,7 @@ interface AppAdminPanelProps {
   onToggleCode: (code: AdminCodeRecord, nextActive: boolean) => Promise<void>;
   onDeleteCode: (codeHash: string) => Promise<void>;
   onOpenBook: (bookId: string) => Promise<void>;
+  onManageShortLink: (book: CloudBookRecord, currentSlug: string | null) => void;
 }
 
 const generateRandomAccessCode = () => {
@@ -54,6 +58,7 @@ export const AppAdminPanel: React.FC<AppAdminPanelProps> = ({
   invites,
   codes,
   books,
+  shortLinks,
   isBusy,
   onRefresh,
   onApproveRequest,
@@ -65,6 +70,7 @@ export const AppAdminPanel: React.FC<AppAdminPanelProps> = ({
   onToggleCode,
   onDeleteCode,
   onOpenBook,
+  onManageShortLink,
 }) => {
   const [rawCode, setRawCode] = useState(() => generateRandomAccessCode());
   const [label, setLabel] = useState('');
@@ -548,24 +554,42 @@ export const AppAdminPanel: React.FC<AppAdminPanelProps> = ({
               <p className="text-xs text-stone-500">Belum ada buku dibuat.</p>
             ) : (
               <ul className="divide-y divide-stone-200 border border-stone-200 rounded-lg bg-white">
-                {books.map((b) => (
-                  <li key={b.id} className="px-4 py-3 flex items-center justify-between gap-3 text-xs">
-                    <div className="min-w-0">
-                      <p className="font-semibold text-stone-900 truncate">{b.bookTitle}</p>
-                      <p className="text-stone-500 truncate">
-                        Admin: {b.ownerName} ({b.ownerEmail}) ·{' '}
-                        <span className="tabular-nums">{Object.keys(b.people).length}</span> anggota
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => void onOpenBook(b.id)}
-                      className="px-3 py-1.5 rounded-lg border border-stone-300 hover:bg-stone-100 font-medium cursor-pointer whitespace-nowrap"
+                {books.map((b) => {
+                  const link = shortLinks.find((l) => l.bookId === b.id) || null;
+                  return (
+                    <li
+                      key={b.id}
+                      className="px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs"
                     >
-                      Buka
-                    </button>
-                  </li>
-                ))}
+                      <div className="min-w-0">
+                        <p className="font-semibold text-stone-900 truncate">{b.bookTitle}</p>
+                        <p className="text-stone-500 truncate">
+                          Admin: {b.ownerName} ({b.ownerEmail}) ·{' '}
+                          <span className="tabular-nums">{Object.keys(b.people).length}</span>{' '}
+                          anggota
+                          {link ? ` · /${link.slug}` : ''}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => onManageShortLink(b, link?.slug || null)}
+                          className="px-3 py-1.5 rounded-lg border border-[#78350f]/40 text-[#78350f] hover:bg-stone-100 font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                        >
+                          <Link2 className="w-3.5 h-3.5" />{' '}
+                          {link ? 'Atur Link' : 'Buat Link'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void onOpenBook(b.id)}
+                          className="px-3 py-1.5 rounded-lg border border-stone-300 hover:bg-stone-100 font-medium cursor-pointer whitespace-nowrap"
+                        >
+                          Buka
+                        </button>
+                      </div>
+                    </li>
+                  );
+                })}
               </ul>
             )}
           </div>

@@ -100,3 +100,20 @@ export interface CloudBookRecord extends FamilyBookData {
   updatedByUid?: string;
   updatedByName?: string;
 }
+
+export interface ShortLinkRecord {
+  slug: string;
+  bookId: string;
+  ownerUid: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface PublicBookRecord extends FamilyBookData {
+  id: string;
+  bookId: string;
+  activeSlug: string;
+  ownerUid: string;
+  ownerName: string;
+}
+

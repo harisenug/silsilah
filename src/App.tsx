@@ -1,5 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { onAuthStateChanged, signInWithPopup, signOut, User } from 'firebase/auth';
+import {
+  getRedirectResult,
+  onAuthStateChanged,
+  signInWithPopup,
+  signInWithRedirect,
+  signOut,
+  User,
+} from 'firebase/auth';
 import {
   ArrowUpCircle,
   BookOpen,
@@ -24,10 +31,12 @@ import {
   RefreshCw,
   Save,
   Search,
+  ShieldCheck,
   Trash2,
   Upload,
   UserPlus,
   Users,
+  X,
 } from 'lucide-react';
 import { AppAdminPanel } from './components/AppAdminPanel';
 import { ContributorsModal } from './components/ContributorsModal';
@@ -44,7 +53,13 @@ import {
 import { ShortLinkModal } from './components/ShortLinkModal';
 import { createInitialBookData } from './data/sampleBook';
 import { analyzeFamilyTree, getExpectedSpouseInLawLabel } from './utils/familyKinship';
-import { APP_ADMIN_EMAIL, auth, DEFAULT_GOOGLE_CLIENT_ID, googleProvider } from './firebase';
+import {
+  APP_ADMIN_EMAIL,
+  APP_ADMIN_PHONE,
+  auth,
+  DEFAULT_GOOGLE_CLIENT_ID,
+  googleProvider,
+} from './firebase';
 import {
   activateAppAdminAsFamilyAdmin,
   addContributorToBook,
@@ -58,6 +73,7 @@ import {
   isAppAdminUser,
   loadBookById,
   loadPublicBookBySlug,
+  normalizeEmail,
   normalizeShortSlug,
   redeemAccessCodeAsFamilyAdmin,
   rejectAdminRequestByAppAdmin,
@@ -187,9 +203,15 @@ export default function App() {
     tab: ManageTablesTab;
     targetPersonId?: string | null;
   }>({ isOpen: false, tab: 'list', targetPersonId: null });
+  const [authErrorMessage, setAuthErrorMessage] = useState<string | null>(null);
 
   const isSharedView = Boolean(sharedSlug);
   const isAppAdmin = isAppAdminUser(currentUser);
+  const isUnverifiedAppAdmin = Boolean(
+    currentUser?.email &&
+      normalizeEmail(currentUser.email) === APP_ADMIN_EMAIL &&
+      !currentUser.emailVerified
+  );
   const familyAdmin = workspace?.familyAdmin ?? null;
   const isFamilyAdmin = Boolean(familyAdmin);
   const isBookOwner = Boolean(
@@ -285,10 +307,17 @@ export default function App() {
   }, [sharedSlug, applyBookToStage]);
 
   useEffect(() => {
+    getRedirectResult(auth).catch((err) => {
+      const msg = err instanceof Error ? err.message : 'Login Google gagal diselesaikan.';
+      setAuthErrorMessage(msg);
+      setStatusMessage(msg);
+    });
+
     const unsubscribe = onAuthStateChanged(auth, (user) => {
       setCurrentUser(user);
       setAuthReady(true);
       if (user) {
+        setAuthErrorMessage(null);
         void refreshWorkspace(user, !sharedSlug);
       } else {
         setWorkspace(null);
@@ -399,12 +428,75 @@ export default function App() {
     }
   };
 
-  const handleGoogleSignIn = async () => {
+  const formatAuthError = (err: unknown): { code: string; message: string } => {
+    const code =
+      typeof err === 'object' && err && 'code' in err
+        ? String((err as { code?: unknown }).code || '')
+        : '';
+    const host = typeof window !== 'undefined' ? window.location.hostname : '';
+
+    if (code === 'auth/unauthorized-domain') {
+      return {
+        code,
+        message: `Domain "${host}" belum didaftarkan di Firebase Console (Authentication → Settings → Authorized domains). Tambahkan "${host}" agar login Google bisa digunakan.`,
+      };
+    }
+    if (code === 'auth/operation-not-allowed') {
+      return {
+        code,
+        message:
+          'Metode Login Google belum diaktifkan di Firebase Console (Authentication → Sign-in method → Google).',
+      };
+    }
+    if (code === 'auth/popup-blocked') {
+      return {
+        code,
+        message:
+          'Pop-up login diblokir browser. Izinkan pop-up atau gunakan tombol "Login Mode Redirect".',
+      };
+    }
+    if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+      return {
+        code,
+        message: `Jendela pop-up login Google tertutup sebelum selesai. Jika pop-up langsung menutup sekejap, pastikan "${host}" sudah terdaftar di Authorized domains Firebase Authentication atau coba "Login Mode Redirect".`,
+      };
+    }
+    return {
+      code,
+      message: err instanceof Error ? err.message : 'Login Google dibatalkan.',
+    };
+  };
+
+  const handleGoogleSignIn = async (preferRedirect = false) => {
+    const inIframe = typeof window !== 'undefined' && window.self !== window.top;
+    setAuthErrorMessage(null);
     try {
       setIsWorkspaceBusy(true);
+      if (preferRedirect && !inIframe) {
+        await signInWithRedirect(auth, googleProvider);
+        return;
+      }
       await signInWithPopup(auth, googleProvider);
     } catch (err) {
-      setStatusMessage(err instanceof Error ? err.message : 'Login Google dibatalkan.');
+      const formatted = formatAuthError(err);
+      if (
+        !preferRedirect &&
+        !inIframe &&
+        (formatted.code === 'auth/popup-blocked' ||
+          formatted.code === 'auth/operation-not-supported-in-this-environment')
+      ) {
+        try {
+          await signInWithRedirect(auth, googleProvider);
+          return;
+        } catch (redirectErr) {
+          const rf = formatAuthError(redirectErr);
+          setAuthErrorMessage(rf.message);
+          setStatusMessage(rf.message);
+          return;
+        }
+      }
+      setAuthErrorMessage(formatted.message);
+      setStatusMessage(formatted.message);
     } finally {
       setIsWorkspaceBusy(false);
     }
@@ -1418,13 +1510,13 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => setActiveView('admin')}
-                    className={`py-1 border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    className={`py-1 border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center gap-1 ${
                       activeView === 'admin'
-                        ? 'border-[#78350f] text-stone-900'
+                        ? 'border-[#78350f] text-stone-900 font-semibold'
                         : 'border-transparent hover:text-stone-900'
                     }`}
                   >
-                    Panel Admin
+                    <ShieldCheck className="w-3.5 h-3.5 text-[#78350f]" /> Panel Super Admin
                   </button>
                 )}
               </>
@@ -1508,7 +1600,17 @@ export default function App() {
                   </button>
                 )}
 
-                {/* Jika Admin Aplikasi ingin punya buku sendiri juga */}
+                {/* Jika Admin Aplikasi ingin punya buku sendiri atau membuka Panel Super Admin */}
+                {currentUser && isAppAdmin && (
+                  <button
+                    type="button"
+                    onClick={() => setActiveView(activeView === 'admin' ? 'book' : 'admin')}
+                    className="px-3.5 py-1.5 rounded-lg border border-stone-400 bg-white hover:bg-stone-100 text-stone-900 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    <ShieldCheck className="w-3.5 h-3.5 text-[#78350f]" />
+                    {activeView === 'admin' ? 'Kembali ke Buku' : 'Panel Super Admin'}
+                  </button>
+                )}
                 {currentUser && isAppAdmin && !isFamilyAdmin && (
                   <button
                     type="button"
@@ -1592,6 +1694,48 @@ export default function App() {
         </div>
       </div>
 
+      {/* Peringatan Error Login / Verifikasi Admin */}
+      {!isSharedView && (authErrorMessage || isUnverifiedAppAdmin) && (
+        <div className="bg-red-50 border-b border-red-200 px-6 py-3">
+          <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-3 text-xs text-red-900">
+            <div className="space-y-0.5 flex-1 min-w-0">
+              {authErrorMessage && <p className="font-medium leading-relaxed">{authErrorMessage}</p>}
+              {isUnverifiedAppAdmin && (
+                <p className="font-medium leading-relaxed">
+                  Akun {APP_ADMIN_EMAIL} terdeteksi belum berstatus email terverifikasi di Firebase
+                  Authentication, sehingga menu Panel Super Admin belum dapat dibuka.
+                </p>
+              )}
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              {authErrorMessage &&
+                typeof window !== 'undefined' &&
+                window.self === window.top &&
+                !currentUser && (
+                  <button
+                    type="button"
+                    disabled={isWorkspaceBusy}
+                    onClick={() => void handleGoogleSignIn(true)}
+                    className="px-3 py-1.5 rounded-lg bg-red-800 hover:bg-red-900 text-white text-xs font-medium cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                  >
+                    Coba Login Mode Redirect
+                  </button>
+                )}
+              {authErrorMessage && (
+                <button
+                  type="button"
+                  onClick={() => setAuthErrorMessage(null)}
+                  className="p-1 rounded hover:bg-red-100 text-red-700 cursor-pointer"
+                  aria-label="Tutup pesan"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Main Content */}
       <main className="flex-1 max-w-7xl w-full mx-auto p-4 md:p-8">
         {isSharedView && sharedLoadState === 'loading' ? (
@@ -1619,7 +1763,8 @@ export default function App() {
               Kembali ke Aplikasi Utama
             </button>
           </div>
-        ) : activeView === 'admin' && isAppAdmin && workspace?.appAdminData ? (
+        ) : activeView === 'admin' && isAppAdmin ? (
+          workspace?.appAdminData ? (
           <AppAdminPanel
             requests={workspace.appAdminData.requests}
             familyAdmins={workspace.appAdminData.familyAdmins}
@@ -1723,6 +1868,23 @@ export default function App() {
             }}
             onOpenBook={handleOpenCloudBook}
           />
+          ) : (
+            <div className="max-w-xl mx-auto my-12 p-8 rounded-xl bg-[#fbf9f5] border border-stone-300 text-center space-y-4">
+              <p className="text-xs uppercase tracking-widest text-stone-500">Panel Super Admin</p>
+              <h2 className="font-serif text-2xl font-semibold text-stone-900">
+                {isWorkspaceBusy ? 'Memuat Data Super Admin...' : 'Data Super Admin Belum Termuat'}
+              </h2>
+              {!isWorkspaceBusy && (
+                <button
+                  type="button"
+                  onClick={() => currentUser && void refreshWorkspace(currentUser, false)}
+                  className="px-4 py-2 rounded-lg bg-[#78350f] hover:bg-[#5f2a0c] text-amber-50 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" /> Muat Ulang Data Admin
+                </button>
+              )}
+            </div>
+          )
         ) : activeView === 'books' ? (
           <div className="space-y-8">
             <div className="border-b border-stone-300 pb-5 flex flex-wrap items-end justify-between gap-4">
@@ -1737,8 +1899,9 @@ export default function App() {
               {!currentUser && (
                 <button
                   type="button"
+                  disabled={isWorkspaceBusy}
                   onClick={() => void handleGoogleSignIn()}
-                  className="px-4 py-2.5 rounded-lg bg-stone-900 hover:bg-stone-800 text-stone-50 text-xs font-semibold inline-flex items-center gap-2 cursor-pointer whitespace-nowrap"
+                  className="px-4 py-2.5 rounded-lg bg-stone-900 hover:bg-stone-800 text-stone-50 text-xs font-semibold inline-flex items-center gap-2 cursor-pointer disabled:opacity-50 whitespace-nowrap"
                 >
                   <LogIn className="w-4 h-4" /> Masuk Google untuk Membuat / Mengisi Buku
                 </button>
@@ -1760,6 +1923,19 @@ export default function App() {
                       Login dengan akun Google Anda, lalu aktifkan sebagai Admin Keluarga melalui{' '}
                       <strong>Password Akses</strong> atau persetujuan{' '}
                       <strong>{APP_ADMIN_EMAIL}</strong> untuk membuat 1 buku silsilah keluarga.
+                    </p>
+                    <p className="text-xs text-stone-600 leading-relaxed bg-[#f2ede3] border border-stone-200 rounded-lg px-3.5 py-2.5">
+                      Untuk menghubungi Admin (permintaan Password Akses atau persetujuan akun),
+                      hubungi Telepon &amp; WhatsApp:{' '}
+                      <a
+                        href={`https://wa.me/62${APP_ADMIN_PHONE.replace(/^0/, '')}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="font-semibold text-[#78350f] hover:underline whitespace-nowrap"
+                      >
+                        {APP_ADMIN_PHONE}
+                      </a>
+                      .
                     </p>
                   </>
                 ) : workspace?.ownBook ? (

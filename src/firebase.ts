@@ -4,6 +4,7 @@ import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
 
 export const APP_ADMIN_EMAIL = 'batharakresna@yahoo.co.id';
+export const APP_ADMIN_PHONE = '082137511354';
 export const DEFAULT_GOOGLE_CLIENT_ID =
   (import.meta.env.VITE_GOOGLE_CLIENT_ID as string | undefined) ||
   firebaseConfig.oAuthClientId ||

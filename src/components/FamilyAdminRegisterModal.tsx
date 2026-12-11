@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { KeyRound, Send, X } from 'lucide-react';
-import { APP_ADMIN_EMAIL } from '../firebase';
+import { APP_ADMIN_EMAIL, APP_ADMIN_PHONE } from '../firebase';
 import { AdminRequestRecord } from '../types/family';
 
 interface FamilyAdminRegisterModalProps {
@@ -49,7 +49,7 @@ export const FamilyAdminRegisterModal: React.FC<FamilyAdminRegisterModalProps> =
     try {
       await onSubmitRequest(familyTitle, note);
       setSuccessMsg(
-        `Pengajuan terkirim ke Admin Aplikasi (${APP_ADMIN_EMAIL}). Silakan tunggu persetujuan.`
+        `Pengajuan terkirim ke Admin Aplikasi (${APP_ADMIN_EMAIL} / Telepon & WA: ${APP_ADMIN_PHONE}). Silakan tunggu persetujuan.`
       );
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Gagal mengirim pengajuan.');
@@ -131,7 +131,8 @@ export const FamilyAdminRegisterModal: React.FC<FamilyAdminRegisterModalProps> =
                 required
               />
               <p className="text-[11px] text-stone-500 mt-1.5">
-                Password akses dibuat oleh Admin Aplikasi ({APP_ADMIN_EMAIL}).
+                Password akses dibuat oleh Admin Aplikasi ({APP_ADMIN_EMAIL} · Telepon/WA:{' '}
+                {APP_ADMIN_PHONE}).
               </p>
             </div>
             <button
@@ -148,7 +149,7 @@ export const FamilyAdminRegisterModal: React.FC<FamilyAdminRegisterModalProps> =
             {existingRequest?.status === 'pending' && (
               <div className="p-3.5 rounded-lg border border-amber-300 bg-amber-50 text-xs text-amber-950">
                 Pengajuan Anda untuk buku <strong>{existingRequest.familyTitle}</strong> sedang
-                menunggu persetujuan dari {APP_ADMIN_EMAIL}.
+                menunggu persetujuan dari {APP_ADMIN_EMAIL} (Telepon/WA: {APP_ADMIN_PHONE}).
               </div>
             )}
             {existingRequest?.status === 'rejected' && (

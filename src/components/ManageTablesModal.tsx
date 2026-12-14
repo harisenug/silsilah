@@ -1,22 +1,39 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { ArrowRight, ArrowUpCircle, Check, Home, Layers, Plus, RefreshCw, Trash2, X } from 'lucide-react';
-import { FamilyBookData, Person } from '../types/family';
+import { FamilyBookData, Gender, Person } from '../types/family';
 
 export type ManageTablesTab = 'list' | 'ancestor' | 'new' | 'replace';
 
 export interface AddAncestorTablePayload {
   targetPersonId: string;
   fatherName: string;
+  fatherNickname?: string;
+  fatherGender?: Gender;
+  fatherBirthYear?: string;
+  fatherDeathYear?: string;
   motherName: string;
+  motherNickname?: string;
+  motherGender?: Gender;
+  motherBirthYear?: string;
+  motherDeathYear?: string;
   marriageYear?: string;
   residence?: string;
   siblingsRaw?: string;
+  ancestorLineageTitle?: string;
   setAsRoot: boolean;
 }
 
 export interface AddStandaloneTablePayload {
   husbandName: string;
+  husbandNickname?: string;
+  husbandGender?: Gender;
+  husbandBirthYear?: string;
+  husbandDeathYear?: string;
   wifeName: string;
+  wifeNickname?: string;
+  wifeGender?: Gender;
+  wifeBirthYear?: string;
+  wifeDeathYear?: string;
   marriageYear?: string;
   residence?: string;
   notes?: string;
@@ -26,7 +43,15 @@ export interface AddStandaloneTablePayload {
 export interface ReplaceTablePayload {
   familyId: string;
   husbandName: string;
+  husbandNickname?: string;
+  husbandGender?: Gender;
+  husbandBirthYear?: string;
+  husbandDeathYear?: string;
   wifeName: string;
+  wifeNickname?: string;
+  wifeGender?: Gender;
+  wifeBirthYear?: string;
+  wifeDeathYear?: string;
   marriageYear?: string;
   residence?: string;
   notes?: string;
@@ -75,15 +100,32 @@ export const ManageTablesModal: React.FC<ManageTablesModalProps> = ({
   // State Tab Leluhur
   const [targetPersonId, setTargetPersonId] = useState<string>('');
   const [fatherName, setFatherName] = useState('');
+  const [fatherNickname, setFatherNickname] = useState('');
+  const [fatherGender, setFatherGender] = useState<Gender>('M');
+  const [fatherBirthYear, setFatherBirthYear] = useState('');
+  const [fatherDeathYear, setFatherDeathYear] = useState('');
   const [motherName, setMotherName] = useState('');
+  const [motherNickname, setMotherNickname] = useState('');
+  const [motherGender, setMotherGender] = useState<Gender>('F');
+  const [motherBirthYear, setMotherBirthYear] = useState('');
+  const [motherDeathYear, setMotherDeathYear] = useState('');
   const [ancestorMarriageYear, setAncestorMarriageYear] = useState('');
   const [ancestorResidence, setAncestorResidence] = useState('');
   const [siblingsRaw, setSiblingsRaw] = useState('');
+  const [ancestorLineageTitle, setAncestorLineageTitle] = useState('');
   const [ancestorSetAsRoot, setAncestorSetAsRoot] = useState(true);
 
   // State Tab Tambah Tabel Baru
   const [newHusbandName, setNewHusbandName] = useState('');
+  const [newHusbandNickname, setNewHusbandNickname] = useState('');
+  const [newHusbandGender, setNewHusbandGender] = useState<Gender>('M');
+  const [newHusbandBirthYear, setNewHusbandBirthYear] = useState('');
+  const [newHusbandDeathYear, setNewHusbandDeathYear] = useState('');
   const [newWifeName, setNewWifeName] = useState('');
+  const [newWifeNickname, setNewWifeNickname] = useState('');
+  const [newWifeGender, setNewWifeGender] = useState<Gender>('F');
+  const [newWifeBirthYear, setNewWifeBirthYear] = useState('');
+  const [newWifeDeathYear, setNewWifeDeathYear] = useState('');
   const [newMarriageYear, setNewMarriageYear] = useState('');
   const [newResidence, setNewResidence] = useState('');
   const [newNotes, setNewNotes] = useState('');
@@ -92,7 +134,15 @@ export const ManageTablesModal: React.FC<ManageTablesModalProps> = ({
   // State Tab Ganti Isi Tabel
   const [replaceFamilyId, setReplaceFamilyId] = useState(currentFamilyId);
   const [replaceHusbandName, setReplaceHusbandName] = useState('');
+  const [replaceHusbandNickname, setReplaceHusbandNickname] = useState('');
+  const [replaceHusbandGender, setReplaceHusbandGender] = useState<Gender>('M');
+  const [replaceHusbandBirthYear, setReplaceHusbandBirthYear] = useState('');
+  const [replaceHusbandDeathYear, setReplaceHusbandDeathYear] = useState('');
   const [replaceWifeName, setReplaceWifeName] = useState('');
+  const [replaceWifeNickname, setReplaceWifeNickname] = useState('');
+  const [replaceWifeGender, setReplaceWifeGender] = useState<Gender>('F');
+  const [replaceWifeBirthYear, setReplaceWifeBirthYear] = useState('');
+  const [replaceWifeDeathYear, setReplaceWifeDeathYear] = useState('');
   const [replaceMarriageYear, setReplaceMarriageYear] = useState('');
   const [replaceResidence, setReplaceResidence] = useState('');
   const [replaceNotes, setReplaceNotes] = useState('');
@@ -100,9 +150,19 @@ export const ManageTablesModal: React.FC<ManageTablesModalProps> = ({
   const syncReplaceFields = (famId: string) => {
     const fam = book.families[famId];
     if (!fam) return;
+    const hPerson = fam.husbandId ? book.people[fam.husbandId] : undefined;
+    const wPerson = fam.wifeId ? book.people[fam.wifeId] : undefined;
     setReplaceFamilyId(famId);
-    setReplaceHusbandName(fam.husbandId ? book.people[fam.husbandId]?.name || '' : '');
-    setReplaceWifeName(fam.wifeId ? book.people[fam.wifeId]?.name || '' : '');
+    setReplaceHusbandName(hPerson?.name || '');
+    setReplaceHusbandNickname(hPerson?.nickname || '');
+    setReplaceHusbandGender(hPerson?.gender || 'M');
+    setReplaceHusbandBirthYear(hPerson?.birthYear || '');
+    setReplaceHusbandDeathYear(hPerson?.deathYear || '');
+    setReplaceWifeName(wPerson?.name || '');
+    setReplaceWifeNickname(wPerson?.nickname || '');
+    setReplaceWifeGender(wPerson?.gender || 'F');
+    setReplaceWifeBirthYear(wPerson?.birthYear || '');
+    setReplaceWifeDeathYear(wPerson?.deathYear || '');
     setReplaceMarriageYear(fam.marriageYear || '');
     setReplaceResidence(fam.residence || '');
     setReplaceNotes(fam.notes || '');
@@ -134,13 +194,32 @@ export const ManageTablesModal: React.FC<ManageTablesModalProps> = ({
     setAncestorSetAsRoot(isTargetInRoot);
 
     setFatherName('');
+    setFatherNickname('');
+    setFatherGender('M');
+    setFatherBirthYear('');
+    setFatherDeathYear('');
     setMotherName('');
+    setMotherNickname('');
+    setMotherGender('F');
+    setMotherBirthYear('');
+    setMotherDeathYear('');
     setAncestorMarriageYear('');
     setAncestorResidence('');
     setSiblingsRaw('');
+    setAncestorLineageTitle(
+      defaultTarget ? book.people[defaultTarget]?.ancestorLineageTitle || '' : ''
+    );
 
     setNewHusbandName('');
+    setNewHusbandNickname('');
+    setNewHusbandGender('M');
+    setNewHusbandBirthYear('');
+    setNewHusbandDeathYear('');
     setNewWifeName('');
+    setNewWifeNickname('');
+    setNewWifeGender('F');
+    setNewWifeBirthYear('');
+    setNewWifeDeathYear('');
     setNewMarriageYear('');
     setNewResidence('');
     setNewNotes('');
@@ -162,6 +241,7 @@ export const ManageTablesModal: React.FC<ManageTablesModalProps> = ({
       rootFam && (rootFam.husbandId === personId || rootFam.wifeId === personId)
     );
     setAncestorSetAsRoot(isTargetInRoot);
+    setAncestorLineageTitle(book.people[personId]?.ancestorLineageTitle || '');
   };
 
   const handleSubmitAncestor = (e: React.FormEvent) => {
@@ -178,10 +258,19 @@ export const ManageTablesModal: React.FC<ManageTablesModalProps> = ({
     onAddAncestorTable({
       targetPersonId,
       fatherName: fatherName.trim(),
+      fatherNickname: fatherNickname.trim() || undefined,
+      fatherGender,
+      fatherBirthYear: fatherBirthYear.trim() || undefined,
+      fatherDeathYear: fatherDeathYear.trim() || undefined,
       motherName: motherName.trim(),
+      motherNickname: motherNickname.trim() || undefined,
+      motherGender,
+      motherBirthYear: motherBirthYear.trim() || undefined,
+      motherDeathYear: motherDeathYear.trim() || undefined,
       marriageYear: ancestorMarriageYear.trim() || undefined,
       residence: ancestorResidence.trim() || undefined,
       siblingsRaw: siblingsRaw.trim() || undefined,
+      ancestorLineageTitle: ancestorLineageTitle.trim() || undefined,
       setAsRoot: ancestorSetAsRoot,
     });
     onClose();
@@ -196,7 +285,15 @@ export const ManageTablesModal: React.FC<ManageTablesModalProps> = ({
     }
     onAddStandaloneTable({
       husbandName: newHusbandName.trim(),
+      husbandNickname: newHusbandNickname.trim() || undefined,
+      husbandGender: newHusbandGender,
+      husbandBirthYear: newHusbandBirthYear.trim() || undefined,
+      husbandDeathYear: newHusbandDeathYear.trim() || undefined,
       wifeName: newWifeName.trim(),
+      wifeNickname: newWifeNickname.trim() || undefined,
+      wifeGender: newWifeGender,
+      wifeBirthYear: newWifeBirthYear.trim() || undefined,
+      wifeDeathYear: newWifeDeathYear.trim() || undefined,
       marriageYear: newMarriageYear.trim() || undefined,
       residence: newResidence.trim() || undefined,
       notes: newNotes.trim() || undefined,
@@ -219,7 +316,15 @@ export const ManageTablesModal: React.FC<ManageTablesModalProps> = ({
     onReplaceTable({
       familyId: replaceFamilyId,
       husbandName: replaceHusbandName.trim(),
+      husbandNickname: replaceHusbandNickname.trim() || undefined,
+      husbandGender: replaceHusbandGender,
+      husbandBirthYear: replaceHusbandBirthYear.trim() || undefined,
+      husbandDeathYear: replaceHusbandDeathYear.trim() || undefined,
       wifeName: replaceWifeName.trim(),
+      wifeNickname: replaceWifeNickname.trim() || undefined,
+      wifeGender: replaceWifeGender,
+      wifeBirthYear: replaceWifeBirthYear.trim() || undefined,
+      wifeDeathYear: replaceWifeDeathYear.trim() || undefined,
       marriageYear: replaceMarriageYear.trim() || undefined,
       residence: replaceResidence.trim() || undefined,
       notes: replaceNotes.trim() || undefined,
@@ -484,29 +589,96 @@ export const ManageTablesModal: React.FC<ManageTablesModalProps> = ({
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div>
-                      <label className="block text-xs font-semibold text-stone-800 mb-1">
-                        Nama Ayah (Mbah Buyut Putra)
+                    <div className="p-3 rounded-lg border border-stone-200 bg-white space-y-2">
+                      <label className="block text-xs font-semibold text-stone-800">
+                        Ayah (Mbah Buyut Putra)
                       </label>
                       <input
                         type="text"
                         value={fatherName}
                         onChange={(e) => setFatherName(e.target.value)}
-                        placeholder="Contoh: Mbah Buyut Singo"
+                        placeholder="Nama lengkap (Contoh: Mbah Buyut Singo)"
                         className="w-full px-3 py-2 rounded-lg border border-stone-300 bg-white text-xs focus:outline-none focus:border-amber-900"
                       />
+                      <div className="grid grid-cols-2 gap-2">
+                        <input
+                          type="text"
+                          value={fatherNickname}
+                          onChange={(e) => setFatherNickname(e.target.value)}
+                          placeholder="Panggilan (opsional)"
+                          className="w-full px-2.5 py-1.5 rounded-lg border border-stone-300 bg-white text-xs focus:outline-none focus:border-amber-900"
+                        />
+                        <select
+                          value={fatherGender}
+                          onChange={(e) => setFatherGender(e.target.value as Gender)}
+                          className="w-full px-2.5 py-1.5 rounded-lg border border-stone-300 bg-white text-xs focus:outline-none focus:border-amber-900"
+                        >
+                          <option value="M">Laki-laki</option>
+                          <option value="F">Perempuan</option>
+                        </select>
+                      </div>
+                      <div className="grid grid-cols-2 gap-2">
+                        <input
+                          type="text"
+                          value={fatherBirthYear}
+                          onChange={(e) => setFatherBirthYear(e.target.value)}
+                          placeholder="Tahun lahir"
+                          className="w-full px-2.5 py-1.5 rounded-lg border border-stone-300 bg-white text-xs focus:outline-none focus:border-amber-900"
+                        />
+                        <input
+                          type="text"
+                          value={fatherDeathYear}
+                          onChange={(e) => setFatherDeathYear(e.target.value)}
+                          placeholder="Tahun meninggal"
+                          className="w-full px-2.5 py-1.5 rounded-lg border border-stone-300 bg-white text-xs focus:outline-none focus:border-amber-900"
+                        />
+                      </div>
                     </div>
-                    <div>
-                      <label className="block text-xs font-semibold text-stone-800 mb-1">
-                        Nama Ibu (Mbah Buyut Putri)
+
+                    <div className="p-3 rounded-lg border border-stone-200 bg-white space-y-2">
+                      <label className="block text-xs font-semibold text-stone-800">
+                        Ibu (Mbah Buyut Putri)
                       </label>
                       <input
                         type="text"
                         value={motherName}
                         onChange={(e) => setMotherName(e.target.value)}
-                        placeholder="Contoh: Nyai Buyut Sari"
+                        placeholder="Nama lengkap (Contoh: Nyai Buyut Sari)"
                         className="w-full px-3 py-2 rounded-lg border border-stone-300 bg-white text-xs focus:outline-none focus:border-amber-900"
                       />
+                      <div className="grid grid-cols-2 gap-2">
+                        <input
+                          type="text"
+                          value={motherNickname}
+                          onChange={(e) => setMotherNickname(e.target.value)}
+                          placeholder="Panggilan (opsional)"
+                          className="w-full px-2.5 py-1.5 rounded-lg border border-stone-300 bg-white text-xs focus:outline-none focus:border-amber-900"
+                        />
+                        <select
+                          value={motherGender}
+                          onChange={(e) => setMotherGender(e.target.value as Gender)}
+                          className="w-full px-2.5 py-1.5 rounded-lg border border-stone-300 bg-white text-xs focus:outline-none focus:border-amber-900"
+                        >
+                          <option value="F">Perempuan</option>
+                          <option value="M">Laki-laki</option>
+                        </select>
+                      </div>
+                      <div className="grid grid-cols-2 gap-2">
+                        <input
+                          type="text"
+                          value={motherBirthYear}
+                          onChange={(e) => setMotherBirthYear(e.target.value)}
+                          placeholder="Tahun lahir"
+                          className="w-full px-2.5 py-1.5 rounded-lg border border-stone-300 bg-white text-xs focus:outline-none focus:border-amber-900"
+                        />
+                        <input
+                          type="text"
+                          value={motherDeathYear}
+                          onChange={(e) => setMotherDeathYear(e.target.value)}
+                          placeholder="Tahun meninggal"
+                          className="w-full px-2.5 py-1.5 rounded-lg border border-stone-300 bg-white text-xs focus:outline-none focus:border-amber-900"
+                        />
+                      </div>
                     </div>
                   </div>
 
@@ -551,6 +723,24 @@ export const ManageTablesModal: React.FC<ManageTablesModalProps> = ({
                     <p className="text-[11px] text-stone-500 mt-1">
                       Setelah tabel leluhur dibuat, Anda dapat melengkapi detail saudara atau membuat
                       halaman keluarga masing-masing di kolom Anak Kandung.
+                    </p>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-stone-800 mb-1">
+                      Judul Bagan Leluhur / Trah (opsional)
+                    </label>
+                    <input
+                      type="text"
+                      value={ancestorLineageTitle}
+                      onChange={(e) => setAncestorLineageTitle(e.target.value)}
+                      placeholder="Contoh: Leluhur Budi / Trah Mbah Singo"
+                      className="w-full px-3 py-2 rounded-lg border border-stone-300 bg-white text-xs focus:outline-none focus:border-amber-900"
+                    />
+                    <p className="text-[11px] text-stone-500 mt-1">
+                      Dipakai sebagai judul saat melihat bagan khusus tokoh &amp; saudaranya hingga
+                      leluhur paling atas. Jika dikosongkan, otomatis berjudul &ldquo;Leluhur [Nama
+                      Tokoh]&rdquo;.
                     </p>
                   </div>
 
@@ -601,29 +791,96 @@ export const ManageTablesModal: React.FC<ManageTablesModalProps> = ({
               </p>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-semibold text-stone-800 mb-1">
-                    Nama Suami / Ayah
+                <div className="p-3 rounded-lg border border-stone-200 bg-white space-y-2">
+                  <label className="block text-xs font-semibold text-stone-800">
+                    Suami / Ayah
                   </label>
                   <input
                     type="text"
                     value={newHusbandName}
                     onChange={(e) => setNewHusbandName(e.target.value)}
-                    placeholder="Contoh: Mbah Karto"
+                    placeholder="Nama lengkap (Contoh: Mbah Karto)"
                     className="w-full px-3 py-2 rounded-lg border border-stone-300 bg-white text-xs focus:outline-none focus:border-amber-900"
                   />
+                  <div className="grid grid-cols-2 gap-2">
+                    <input
+                      type="text"
+                      value={newHusbandNickname}
+                      onChange={(e) => setNewHusbandNickname(e.target.value)}
+                      placeholder="Panggilan (opsional)"
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-stone-300 bg-white text-xs focus:outline-none focus:border-amber-900"
+                    />
+                    <select
+                      value={newHusbandGender}
+                      onChange={(e) => setNewHusbandGender(e.target.value as Gender)}
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-stone-300 bg-white text-xs focus:outline-none focus:border-amber-900"
+                    >
+                      <option value="M">Laki-laki</option>
+                      <option value="F">Perempuan</option>
+                    </select>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <input
+                      type="text"
+                      value={newHusbandBirthYear}
+                      onChange={(e) => setNewHusbandBirthYear(e.target.value)}
+                      placeholder="Tahun lahir"
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-stone-300 bg-white text-xs focus:outline-none focus:border-amber-900"
+                    />
+                    <input
+                      type="text"
+                      value={newHusbandDeathYear}
+                      onChange={(e) => setNewHusbandDeathYear(e.target.value)}
+                      placeholder="Tahun meninggal"
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-stone-300 bg-white text-xs focus:outline-none focus:border-amber-900"
+                    />
+                  </div>
                 </div>
-                <div>
-                  <label className="block text-xs font-semibold text-stone-800 mb-1">
-                    Nama Istri / Ibu
+
+                <div className="p-3 rounded-lg border border-stone-200 bg-white space-y-2">
+                  <label className="block text-xs font-semibold text-stone-800">
+                    Istri / Ibu
                   </label>
                   <input
                     type="text"
                     value={newWifeName}
                     onChange={(e) => setNewWifeName(e.target.value)}
-                    placeholder="Contoh: Mbah Karti"
+                    placeholder="Nama lengkap (Contoh: Mbah Karti)"
                     className="w-full px-3 py-2 rounded-lg border border-stone-300 bg-white text-xs focus:outline-none focus:border-amber-900"
                   />
+                  <div className="grid grid-cols-2 gap-2">
+                    <input
+                      type="text"
+                      value={newWifeNickname}
+                      onChange={(e) => setNewWifeNickname(e.target.value)}
+                      placeholder="Panggilan (opsional)"
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-stone-300 bg-white text-xs focus:outline-none focus:border-amber-900"
+                    />
+                    <select
+                      value={newWifeGender}
+                      onChange={(e) => setNewWifeGender(e.target.value as Gender)}
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-stone-300 bg-white text-xs focus:outline-none focus:border-amber-900"
+                    >
+                      <option value="F">Perempuan</option>
+                      <option value="M">Laki-laki</option>
+                    </select>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <input
+                      type="text"
+                      value={newWifeBirthYear}
+                      onChange={(e) => setNewWifeBirthYear(e.target.value)}
+                      placeholder="Tahun lahir"
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-stone-300 bg-white text-xs focus:outline-none focus:border-amber-900"
+                    />
+                    <input
+                      type="text"
+                      value={newWifeDeathYear}
+                      onChange={(e) => setNewWifeDeathYear(e.target.value)}
+                      placeholder="Tahun meninggal"
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-stone-300 bg-white text-xs focus:outline-none focus:border-amber-900"
+                    />
+                  </div>
                 </div>
               </div>
 
@@ -725,9 +982,9 @@ export const ManageTablesModal: React.FC<ManageTablesModalProps> = ({
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-semibold text-stone-800 mb-1">
-                    Nama Suami / Ayah
+                <div className="p-3 rounded-lg border border-stone-200 bg-white space-y-2">
+                  <label className="block text-xs font-semibold text-stone-800">
+                    Suami / Ayah
                   </label>
                   <input
                     type="text"
@@ -736,10 +993,44 @@ export const ManageTablesModal: React.FC<ManageTablesModalProps> = ({
                     placeholder="Kosongkan jika tidak diisi"
                     className="w-full px-3 py-2 rounded-lg border border-stone-300 bg-white text-xs focus:outline-none focus:border-amber-900"
                   />
+                  <div className="grid grid-cols-2 gap-2">
+                    <input
+                      type="text"
+                      value={replaceHusbandNickname}
+                      onChange={(e) => setReplaceHusbandNickname(e.target.value)}
+                      placeholder="Panggilan (opsional)"
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-stone-300 bg-white text-xs focus:outline-none focus:border-amber-900"
+                    />
+                    <select
+                      value={replaceHusbandGender}
+                      onChange={(e) => setReplaceHusbandGender(e.target.value as Gender)}
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-stone-300 bg-white text-xs focus:outline-none focus:border-amber-900"
+                    >
+                      <option value="M">Laki-laki</option>
+                      <option value="F">Perempuan</option>
+                    </select>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <input
+                      type="text"
+                      value={replaceHusbandBirthYear}
+                      onChange={(e) => setReplaceHusbandBirthYear(e.target.value)}
+                      placeholder="Tahun lahir"
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-stone-300 bg-white text-xs focus:outline-none focus:border-amber-900"
+                    />
+                    <input
+                      type="text"
+                      value={replaceHusbandDeathYear}
+                      onChange={(e) => setReplaceHusbandDeathYear(e.target.value)}
+                      placeholder="Tahun meninggal"
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-stone-300 bg-white text-xs focus:outline-none focus:border-amber-900"
+                    />
+                  </div>
                 </div>
-                <div>
-                  <label className="block text-xs font-semibold text-stone-800 mb-1">
-                    Nama Istri / Ibu
+
+                <div className="p-3 rounded-lg border border-stone-200 bg-white space-y-2">
+                  <label className="block text-xs font-semibold text-stone-800">
+                    Istri / Ibu
                   </label>
                   <input
                     type="text"
@@ -748,6 +1039,39 @@ export const ManageTablesModal: React.FC<ManageTablesModalProps> = ({
                     placeholder="Kosongkan jika tidak diisi"
                     className="w-full px-3 py-2 rounded-lg border border-stone-300 bg-white text-xs focus:outline-none focus:border-amber-900"
                   />
+                  <div className="grid grid-cols-2 gap-2">
+                    <input
+                      type="text"
+                      value={replaceWifeNickname}
+                      onChange={(e) => setReplaceWifeNickname(e.target.value)}
+                      placeholder="Panggilan (opsional)"
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-stone-300 bg-white text-xs focus:outline-none focus:border-amber-900"
+                    />
+                    <select
+                      value={replaceWifeGender}
+                      onChange={(e) => setReplaceWifeGender(e.target.value as Gender)}
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-stone-300 bg-white text-xs focus:outline-none focus:border-amber-900"
+                    >
+                      <option value="F">Perempuan</option>
+                      <option value="M">Laki-laki</option>
+                    </select>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <input
+                      type="text"
+                      value={replaceWifeBirthYear}
+                      onChange={(e) => setReplaceWifeBirthYear(e.target.value)}
+                      placeholder="Tahun lahir"
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-stone-300 bg-white text-xs focus:outline-none focus:border-amber-900"
+                    />
+                    <input
+                      type="text"
+                      value={replaceWifeDeathYear}
+                      onChange={(e) => setReplaceWifeDeathYear(e.target.value)}
+                      placeholder="Tahun meninggal"
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-stone-300 bg-white text-xs focus:outline-none focus:border-amber-900"
+                    />
+                  </div>
                 </div>
               </div>
 

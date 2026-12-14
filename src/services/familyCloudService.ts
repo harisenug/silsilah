@@ -94,10 +94,12 @@ function cleanPerson(p: Person): Record<string, unknown> {
     parentFamilyId: p.parentFamilyId ?? null,
     ownFamilyIds: Array.isArray(p.ownFamilyIds) ? p.ownFamilyIds : [],
   };
+  if (p.nickname) out.nickname = p.nickname;
   if (p.birthYear) out.birthYear = p.birthYear;
   if (p.deathYear) out.deathYear = p.deathYear;
   if (p.photoId) out.photoId = p.photoId;
   if (p.notes) out.notes = p.notes;
+  if (p.ancestorLineageTitle) out.ancestorLineageTitle = p.ancestorLineageTitle;
   return out;
 }
 

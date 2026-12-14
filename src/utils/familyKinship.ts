@@ -274,3 +274,205 @@ export function analyzeFamilyTree(book: FamilyBookData): FamilyTreeAnalysis {
     inLawCount,
   };
 }
+
+export type AncestorLineageSide = 'parents' | 'paternal' | 'maternal';
+
+export interface AncestorCoupleNode {
+  familyId: string;
+  husband?: Person;
+  wife?: Person;
+  depthFromParents: number; // 0 = Orang Tua (Ayah & Ibu), 1 = Kakek/Nenek, 2 = Buyut, dst.
+  side: AncestorLineageSide;
+  roleLabel: string;
+  marriageYear?: string;
+  residence?: string;
+  fatherParent?: AncestorCoupleNode;
+  motherParent?: AncestorCoupleNode;
+}
+
+export interface FocusedSiblingItem {
+  person: Person;
+  spouse?: Person;
+  ownFamilyId?: string;
+  isFocus: boolean;
+  roleLabel: string;
+}
+
+export interface FocusedAncestorLineage {
+  focusPerson: Person;
+  title: string;
+  parentFamily: NuclearFamily;
+  topAncestorTree: AncestorCoupleNode;
+  siblings: FocusedSiblingItem[];
+  maxAncestorDepth: number;
+  hasPaternalLine: boolean;
+  hasMaternalLine: boolean;
+}
+
+export interface AncestorLineageOption {
+  person: Person;
+  title: string;
+  isExternalToMainTree: boolean;
+  topDepth: number;
+}
+
+const ANCESTOR_DEPTH_NAMES: Record<number, string> = {
+  0: 'Orang Tua',
+  1: 'Kakek & Nenek',
+  2: 'Buyut',
+  3: 'Canggah',
+  4: 'Wareng',
+};
+
+function getAncestorRoleLabel(depth: number, side: AncestorLineageSide): string {
+  const base = ANCESTOR_DEPTH_NAMES[depth] || `Leluhur Tingkat ${depth + 1}`;
+  if (depth === 0 || side === 'parents') return 'Orang Tua (Ayah & Ibu)';
+  return side === 'paternal' ? `${base} (Pihak Ayah)` : `${base} (Pihak Ibu)`;
+}
+
+export function buildFocusedAncestorLineage(
+  book: FamilyBookData,
+  focusPersonId: string
+): FocusedAncestorLineage | null {
+  const focusPerson = book.people[focusPersonId];
+  if (!focusPerson || !focusPerson.parentFamilyId) return null;
+
+  const parentFamily = book.families[focusPerson.parentFamilyId];
+  if (!parentFamily) return null;
+
+  const visitedFamilies = new Set<string>();
+  let maxAncestorDepth = 0;
+
+  const buildNode = (
+    familyId: string,
+    depth: number,
+    side: AncestorLineageSide
+  ): AncestorCoupleNode | undefined => {
+    if (visitedFamilies.has(familyId)) return undefined;
+    const fam = book.families[familyId];
+    if (!fam) return undefined;
+
+    visitedFamilies.add(familyId);
+    if (depth > maxAncestorDepth) maxAncestorDepth = depth;
+
+    const husband = fam.husbandId ? book.people[fam.husbandId] : undefined;
+    const wife = fam.wifeId ? book.people[fam.wifeId] : undefined;
+
+    const nextFatherSide: AncestorLineageSide = depth === 0 ? 'paternal' : side;
+    const nextMotherSide: AncestorLineageSide = depth === 0 ? 'maternal' : side;
+
+    const fatherParent =
+      husband?.parentFamilyId && book.families[husband.parentFamilyId]
+        ? buildNode(husband.parentFamilyId, depth + 1, nextFatherSide)
+        : undefined;
+
+    const motherParent =
+      wife?.parentFamilyId && book.families[wife.parentFamilyId]
+        ? buildNode(wife.parentFamilyId, depth + 1, nextMotherSide)
+        : undefined;
+
+    return {
+      familyId: fam.id,
+      husband,
+      wife,
+      depthFromParents: depth,
+      side,
+      roleLabel: getAncestorRoleLabel(depth, side),
+      marriageYear: fam.marriageYear,
+      residence: fam.residence,
+      fatherParent,
+      motherParent,
+    };
+  };
+
+  const topAncestorTree = buildNode(parentFamily.id, 0, 'parents');
+  if (!topAncestorTree) return null;
+
+  const childIds = parentFamily.childrenIds.includes(focusPerson.id)
+    ? parentFamily.childrenIds
+    : [focusPerson.id, ...parentFamily.childrenIds];
+
+  const siblings: FocusedSiblingItem[] = [];
+  for (const cid of childIds) {
+    const person = book.people[cid];
+    if (!person) continue;
+    const ownFamId = person.ownFamilyIds.find((fid) => Boolean(book.families[fid]));
+    const ownFam = ownFamId ? book.families[ownFamId] : undefined;
+    const spouseId = ownFam
+      ? ownFam.husbandId === person.id
+        ? ownFam.wifeId
+        : ownFam.husbandId
+      : null;
+    const spouse = spouseId ? book.people[spouseId] : undefined;
+    const isFocus = person.id === focusPerson.id;
+
+    siblings.push({
+      person,
+      spouse,
+      ownFamilyId: ownFamId,
+      isFocus,
+      roleLabel: isFocus ? 'Tokoh Fokus' : 'Saudara Kandung',
+    });
+  }
+
+  return {
+    focusPerson,
+    title: focusPerson.ancestorLineageTitle?.trim() || `Leluhur ${focusPerson.name}`,
+    parentFamily,
+    topAncestorTree,
+    siblings,
+    maxAncestorDepth,
+    hasPaternalLine: Boolean(topAncestorTree.fatherParent),
+    hasMaternalLine: Boolean(topAncestorTree.motherParent),
+  };
+}
+
+export function getAncestorLineageOptions(
+  book: FamilyBookData,
+  analysis: FamilyTreeAnalysis
+): AncestorLineageOption[] {
+  const options: AncestorLineageOption[] = [];
+
+  for (const person of Object.values(book.people)) {
+    if (!person.parentFamilyId || !book.families[person.parentFamilyId]) continue;
+
+    const inMainTree = Boolean(analysis.kinshipByPersonId[person.id]);
+    const parentInMainTree = Boolean(analysis.familyGeneration[person.parentFamilyId]);
+    const isExternalToMainTree = inMainTree && !parentInMainTree;
+
+    // Hitung kedalaman singkat ke atas
+    let depth = 0;
+    const queue: Array<{ famId: string; d: number }> = [{ famId: person.parentFamilyId, d: 1 }];
+    const seen = new Set<string>();
+    while (queue.length > 0) {
+      const { famId, d } = queue.shift()!;
+      if (seen.has(famId)) continue;
+      seen.add(famId);
+      if (d > depth) depth = d;
+      const fam = book.families[famId];
+      if (!fam) continue;
+      const h = fam.husbandId ? book.people[fam.husbandId] : undefined;
+      const w = fam.wifeId ? book.people[fam.wifeId] : undefined;
+      if (h?.parentFamilyId) queue.push({ famId: h.parentFamilyId, d: d + 1 });
+      if (w?.parentFamilyId) queue.push({ famId: w.parentFamilyId, d: d + 1 });
+    }
+
+    options.push({
+      person,
+      title: person.ancestorLineageTitle?.trim() || `Leluhur ${person.name}`,
+      isExternalToMainTree,
+      topDepth: depth,
+    });
+  }
+
+  options.sort((a, b) => {
+    if (a.isExternalToMainTree !== b.isExternalToMainTree) {
+      return a.isExternalToMainTree ? -1 : 1;
+    }
+    if (b.topDepth !== a.topDepth) return b.topDepth - a.topDepth;
+    return a.person.name.localeCompare(b.person.name);
+  });
+
+  return options;
+}
+

@@ -3,11 +3,13 @@ export type Gender = 'M' | 'F';
 export interface Person {
   id: string;
   name: string;
+  nickname?: string;
   gender: Gender;
   birthYear?: string;
   deathYear?: string;
   photoId?: string; // File ID foto profil di Google Drive
   notes?: string;
+  ancestorLineageTitle?: string;
   parentFamilyId: string | null;
   ownFamilyIds: string[];
 }

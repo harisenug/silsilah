@@ -18,6 +18,7 @@ import {
   Download,
   Edit3,
   Eye,
+  GitBranch,
   Heart,
   HeartHandshake,
   Home,
@@ -147,6 +148,7 @@ export default function App() {
   const [activeView, setActiveView] = useState<AppView>(() =>
     extractSharedSlugFromLocation() ? 'diagram' : 'book'
   );
+  const [diagramFocusPersonId, setDiagramFocusPersonId] = useState<string | null>(null);
   const [activeCloudBook, setActiveCloudBook] = useState<CloudBookRecord | null>(null);
   const [hasUnsavedCloudChanges, setHasUnsavedCloudChanges] = useState(false);
   const [isWorkspaceBusy, setIsWorkspaceBusy] = useState(false);
@@ -182,11 +184,15 @@ export default function App() {
 
   // Form tambah anak
   const [newChildName, setNewChildName] = useState('');
+  const [newChildNickname, setNewChildNickname] = useState('');
   const [newChildGender, setNewChildGender] = useState<Gender>('M');
   const [newChildBirthYear, setNewChildBirthYear] = useState('');
+  const [newChildDeathYear, setNewChildDeathYear] = useState('');
 
   // Form edit detail pasangan / keluarga inti
   const [draftName, setDraftName] = useState('');
+  const [draftNickname, setDraftNickname] = useState('');
+  const [draftGender, setDraftGender] = useState<Gender>('M');
   const [draftBirthYear, setDraftBirthYear] = useState('');
   const [draftDeathYear, setDraftDeathYear] = useState('');
   const [draftNotes, setDraftNotes] = useState('');
@@ -235,6 +241,7 @@ export default function App() {
     setHistoryStack([]);
     setEditingCoupleSide(null);
     setEditingChildId(null);
+    setDiagramFocusPersonId(null);
     const firstId =
       nextBook.rootFamilyId && nextBook.families[nextBook.rootFamilyId]
         ? nextBook.rootFamilyId
@@ -380,7 +387,11 @@ export default function App() {
     if (!q) return [];
 
     return Object.values(book.people)
-      .filter((person) => person.name.toLowerCase().includes(q))
+      .filter(
+        (person) =>
+          person.name.toLowerCase().includes(q) ||
+          Boolean(person.nickname && person.nickname.toLowerCase().includes(q))
+      )
       .slice(0, 8)
       .map((person) => {
         const targetFamilyId =
@@ -843,6 +854,8 @@ export default function App() {
     }
     const targetPerson = side === 'husband' ? husband : wife;
     setDraftName(targetPerson?.name || '');
+    setDraftNickname(targetPerson?.nickname || '');
+    setDraftGender(targetPerson?.gender || (side === 'husband' ? 'M' : 'F'));
     setDraftBirthYear(targetPerson?.birthYear || '');
     setDraftDeathYear(targetPerson?.deathYear || '');
     setDraftNotes(targetPerson?.notes || '');
@@ -882,6 +895,8 @@ export default function App() {
           [existingId]: {
             ...prev.people[existingId],
             name: cleanName,
+            nickname: draftNickname.trim() || undefined,
+            gender: draftGender,
             birthYear: draftBirthYear.trim() || undefined,
             deathYear: draftDeathYear.trim() || undefined,
             notes: draftNotes.trim() || undefined,
@@ -893,7 +908,8 @@ export default function App() {
       const newPerson: Person = {
         id: newPersonId,
         name: cleanName,
-        gender: editingCoupleSide === 'husband' ? 'M' : 'F',
+        nickname: draftNickname.trim() || undefined,
+        gender: draftGender,
         birthYear: draftBirthYear.trim() || undefined,
         deathYear: draftDeathYear.trim() || undefined,
         notes: draftNotes.trim() || undefined,
@@ -928,8 +944,10 @@ export default function App() {
     const newPerson: Person = {
       id: childId,
       name: newChildName.trim(),
+      nickname: newChildNickname.trim() || undefined,
       gender: newChildGender,
       birthYear: newChildBirthYear.trim() || undefined,
+      deathYear: newChildDeathYear.trim() || undefined,
       parentFamilyId: currentFamily.id,
       ownFamilyIds: [],
     };
@@ -950,13 +968,17 @@ export default function App() {
     }));
 
     setNewChildName('');
+    setNewChildNickname('');
     setNewChildBirthYear('');
+    setNewChildDeathYear('');
   };
 
   const openChildEditor = (child: Person) => {
     setEditingCoupleSide(null);
     setEditingChildId(child.id);
     setDraftName(child.name);
+    setDraftNickname(child.nickname || '');
+    setDraftGender(child.gender);
     setDraftBirthYear(child.birthYear || '');
     setDraftDeathYear(child.deathYear || '');
     setDraftNotes(child.notes || '');
@@ -972,6 +994,8 @@ export default function App() {
         [editingChildId]: {
           ...prev.people[editingChildId],
           name: draftName.trim(),
+          nickname: draftNickname.trim() || undefined,
+          gender: draftGender,
           birthYear: draftBirthYear.trim() || undefined,
           deathYear: draftDeathYear.trim() || undefined,
           notes: draftNotes.trim() || undefined,
@@ -1015,6 +1039,29 @@ export default function App() {
       rootFamilyId: familyId,
     }));
     setStatusMessage('Pusat Trah (Generasi 1) berhasil diperbarui.');
+  };
+
+  const handleUpdateAncestorLineageTitle = (personId: string, nextTitle: string) => {
+    if (!canEditCurrentBook) return;
+    mutateBook((prev) => {
+      const target = prev.people[personId];
+      if (!target) return prev;
+      return {
+        ...prev,
+        people: {
+          ...prev.people,
+          [personId]: {
+            ...target,
+            ancestorLineageTitle: nextTitle || undefined,
+          },
+        },
+      };
+    });
+    setStatusMessage(
+      nextTitle
+        ? `Judul bagan leluhur diperbarui menjadi "${nextTitle}".`
+        : 'Judul bagan leluhur dikembalikan ke bawaan.'
+    );
   };
 
   const handleAddAncestorTable = (payload: AddAncestorTablePayload) => {
@@ -1065,6 +1112,8 @@ export default function App() {
         [targetPerson.id]: {
           ...existingTarget,
           parentFamilyId: newFamId,
+          ancestorLineageTitle:
+            payload.ancestorLineageTitle || existingTarget.ancestorLineageTitle,
         },
       };
 
@@ -1072,7 +1121,10 @@ export default function App() {
         nextPeople[fatherId] = {
           id: fatherId,
           name: payload.fatherName,
-          gender: 'M',
+          nickname: payload.fatherNickname || undefined,
+          gender: payload.fatherGender || 'M',
+          birthYear: payload.fatherBirthYear || undefined,
+          deathYear: payload.fatherDeathYear || undefined,
           parentFamilyId: null,
           ownFamilyIds: [newFamId],
         };
@@ -1081,7 +1133,10 @@ export default function App() {
         nextPeople[motherId] = {
           id: motherId,
           name: payload.motherName,
-          gender: 'F',
+          nickname: payload.motherNickname || undefined,
+          gender: payload.motherGender || 'F',
+          birthYear: payload.motherBirthYear || undefined,
+          deathYear: payload.motherDeathYear || undefined,
           parentFamilyId: null,
           ownFamilyIds: [newFamId],
         };
@@ -1130,7 +1185,10 @@ export default function App() {
         nextPeople[husbandId] = {
           id: husbandId,
           name: payload.husbandName,
-          gender: 'M',
+          nickname: payload.husbandNickname || undefined,
+          gender: payload.husbandGender || 'M',
+          birthYear: payload.husbandBirthYear || undefined,
+          deathYear: payload.husbandDeathYear || undefined,
           parentFamilyId: null,
           ownFamilyIds: [newFamId],
         };
@@ -1139,7 +1197,10 @@ export default function App() {
         nextPeople[wifeId] = {
           id: wifeId,
           name: payload.wifeName,
-          gender: 'F',
+          nickname: payload.wifeNickname || undefined,
+          gender: payload.wifeGender || 'F',
+          birthYear: payload.wifeBirthYear || undefined,
+          deathYear: payload.wifeDeathYear || undefined,
           parentFamilyId: null,
           ownFamilyIds: [newFamId],
         };
@@ -1178,13 +1239,20 @@ export default function App() {
           nextPeople[nextHusbandId] = {
             ...nextPeople[nextHusbandId],
             name: payload.husbandName,
+            nickname: payload.husbandNickname || undefined,
+            gender: payload.husbandGender || nextPeople[nextHusbandId].gender,
+            birthYear: payload.husbandBirthYear || undefined,
+            deathYear: payload.husbandDeathYear || undefined,
           };
         } else {
           nextHusbandId = `p-${baseTs}-h`;
           nextPeople[nextHusbandId] = {
             id: nextHusbandId,
             name: payload.husbandName,
-            gender: 'M',
+            nickname: payload.husbandNickname || undefined,
+            gender: payload.husbandGender || 'M',
+            birthYear: payload.husbandBirthYear || undefined,
+            deathYear: payload.husbandDeathYear || undefined,
             parentFamilyId: null,
             ownFamilyIds: [fam.id],
           };
@@ -1206,13 +1274,20 @@ export default function App() {
           nextPeople[nextWifeId] = {
             ...nextPeople[nextWifeId],
             name: payload.wifeName,
+            nickname: payload.wifeNickname || undefined,
+            gender: payload.wifeGender || nextPeople[nextWifeId].gender,
+            birthYear: payload.wifeBirthYear || undefined,
+            deathYear: payload.wifeDeathYear || undefined,
           };
         } else {
           nextWifeId = `p-${baseTs}-w`;
           nextPeople[nextWifeId] = {
             id: nextWifeId,
             name: payload.wifeName,
-            gender: 'F',
+            nickname: payload.wifeNickname || undefined,
+            gender: payload.wifeGender || 'F',
+            birthYear: payload.wifeBirthYear || undefined,
+            deathYear: payload.wifeDeathYear || undefined,
             parentFamilyId: null,
             ownFamilyIds: [fam.id],
           };
@@ -2124,9 +2199,14 @@ export default function App() {
           </div>
         ) : activeView === 'diagram' ? (
           <FamilyTreeDiagram
+            book={book}
             bookTitle={book.bookTitle}
             analysis={treeAnalysis}
             photoUrls={photoUrls}
+            focusedPersonId={diagramFocusPersonId}
+            onChangeFocusedPersonId={setDiagramFocusPersonId}
+            canEditTitle={canEditCurrentBook}
+            onUpdateAncestorTitle={handleUpdateAncestorLineageTitle}
             onOpenFamilyPage={(famId) => {
               if (book.families[famId]) {
                 setCurrentFamilyId(famId);
@@ -2364,10 +2444,21 @@ export default function App() {
                           className="w-full text-left px-3 py-2 hover:bg-stone-100 flex items-center justify-between text-xs disabled:opacity-40 cursor-pointer"
                         >
                           <div className="min-w-0 pr-2">
-                            <p className="font-semibold text-stone-900 truncate">{person.name}</p>
+                            <p className="font-semibold text-stone-900 truncate">
+                              {person.name}
+                              {person.nickname ? (
+                                <span className="font-normal text-stone-500">
+                                  {' '}
+                                  ({person.nickname})
+                                </span>
+                              ) : null}
+                            </p>
                             <p className="text-[11px] text-stone-500 truncate">
                               {kInfo ? kInfo.shortRole : 'Anggota Keluarga'}
+                              {' · '}
+                              {person.gender === 'M' ? 'Laki-laki' : 'Perempuan'}
                               {person.birthYear ? ` · Lahir ${person.birthYear}` : ''}
+                              {person.deathYear ? ` – Meninggal ${person.deathYear}` : ''}
                             </p>
                           </div>
                           <span className="text-[#78350f] font-medium shrink-0">Buka →</span>
@@ -2442,9 +2533,16 @@ export default function App() {
                                   {idx === 0 ? 'Suami / Ayah' : 'Istri / Ibu'}
                                 </p>
                                 {person ? (
-                                  <h2 className="font-serif text-base font-semibold text-stone-900 truncate">
-                                    {person.name}
-                                  </h2>
+                                  <div>
+                                    <h2 className="font-serif text-base font-semibold text-stone-900 truncate">
+                                      {person.name}
+                                    </h2>
+                                    {person.nickname && (
+                                      <p className="text-xs text-stone-600 truncate">
+                                        Panggilan: {person.nickname}
+                                      </p>
+                                    )}
+                                  </div>
                                 ) : (
                                   <p className="text-xs text-stone-400 italic">Belum tercatat</p>
                                 )}
@@ -2465,10 +2563,12 @@ export default function App() {
                             {person && (
                               <>
                                 <p className="text-xs text-stone-500 mt-1.5 tabular-nums">
+                                  {person.gender === 'M' ? 'Laki-laki' : 'Perempuan'}
+                                  {' · '}
                                   {person.birthYear
                                     ? `Lahir ${person.birthYear}`
                                     : 'Tahun lahir belum diisi'}
-                                  {person.deathYear ? ` – Wafat ${person.deathYear}` : ''}
+                                  {person.deathYear ? ` – Meninggal ${person.deathYear}` : ''}
                                 </p>
                                 {person.notes && (
                                   <p className="text-xs text-stone-600 mt-1.5 leading-relaxed">
@@ -2480,13 +2580,26 @@ export default function App() {
 
                             <div className="mt-3 flex flex-wrap items-center gap-3">
                               {person?.parentFamilyId && (
-                                <button
-                                  type="button"
-                                  onClick={() => goToFamily(person.parentFamilyId!)}
-                                  className="text-xs text-[#78350f] hover:underline font-medium cursor-pointer"
-                                >
-                                  ← Keluarga Asal
-                                </button>
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => goToFamily(person.parentFamilyId!)}
+                                    className="text-xs text-[#78350f] hover:underline font-medium cursor-pointer"
+                                  >
+                                    ← Keluarga Asal
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setDiagramFocusPersonId(person.id);
+                                      setActiveView('diagram');
+                                    }}
+                                    className="text-xs text-stone-700 hover:text-[#78350f] hover:underline font-medium inline-flex items-center gap-1 cursor-pointer"
+                                    title="Tampilkan bagan tokoh ini & saudaranya hingga leluhur paling atas"
+                                  >
+                                    <GitBranch className="w-3 h-3" /> Bagan Leluhur
+                                  </button>
+                                </>
                               )}
                               {isEditMode && canEditCurrentBook && (
                                 <>
@@ -2582,14 +2695,31 @@ export default function App() {
                             <div className="grid grid-cols-2 gap-2.5">
                               <input
                                 type="text"
-                                placeholder="Tahun lahir"
+                                placeholder="Nama panggilan (opsional)"
+                                value={draftNickname}
+                                onChange={(e) => setDraftNickname(e.target.value)}
+                                className="px-3 py-1.5 rounded-lg border border-stone-300 text-xs"
+                              />
+                              <select
+                                value={draftGender}
+                                onChange={(e) => setDraftGender(e.target.value as Gender)}
+                                className="px-3 py-1.5 rounded-lg border border-stone-300 bg-white text-xs"
+                              >
+                                <option value="M">Laki-laki</option>
+                                <option value="F">Perempuan</option>
+                              </select>
+                            </div>
+                            <div className="grid grid-cols-2 gap-2.5">
+                              <input
+                                type="text"
+                                placeholder="Tahun lahir (opsional)"
                                 value={draftBirthYear}
                                 onChange={(e) => setDraftBirthYear(e.target.value)}
                                 className="px-3 py-1.5 rounded-lg border border-stone-300 text-xs"
                               />
                               <input
                                 type="text"
-                                placeholder="Tahun wafat"
+                                placeholder="Tahun meninggal (opsional)"
                                 value={draftDeathYear}
                                 onChange={(e) => setDraftDeathYear(e.target.value)}
                                 className="px-3 py-1.5 rounded-lg border border-stone-300 text-xs"
@@ -2708,13 +2838,19 @@ export default function App() {
                                   <div className="min-w-0">
                                     <h3 className="font-serif font-semibold text-stone-900 truncate">
                                       {child.name}
+                                      {child.nickname ? (
+                                        <span className="font-sans text-xs font-normal text-stone-600">
+                                          {' '}
+                                          ({child.nickname})
+                                        </span>
+                                      ) : null}
                                     </h3>
                                     <p className="text-xs text-stone-500 mt-0.5 tabular-nums">
                                       Anak ke-{index + 1} ·{' '}
                                       {childKinship ? `${childKinship.label} (Gen. ${childKinship.generation}) · ` : ''}
                                       {child.gender === 'M' ? 'Laki-laki' : 'Perempuan'}
                                       {child.birthYear ? ` · Lahir ${child.birthYear}` : ''}
-                                      {child.deathYear ? ` – Wafat ${child.deathYear}` : ''}
+                                      {child.deathYear ? ` – Meninggal ${child.deathYear}` : ''}
                                     </p>
                                     {spouse && (
                                       <p className="text-[11px] text-[#78350f] font-medium mt-1 flex items-center gap-1">
@@ -2810,16 +2946,33 @@ export default function App() {
                                   <div className="grid grid-cols-2 gap-2">
                                     <input
                                       type="text"
+                                      value={draftNickname}
+                                      onChange={(e) => setDraftNickname(e.target.value)}
+                                      placeholder="Nama panggilan (opsional)"
+                                      className="px-3 py-1.5 rounded-lg border border-stone-300 bg-white text-xs"
+                                    />
+                                    <select
+                                      value={draftGender}
+                                      onChange={(e) => setDraftGender(e.target.value as Gender)}
+                                      className="px-3 py-1.5 rounded-lg border border-stone-300 bg-white text-xs"
+                                    >
+                                      <option value="M">Laki-laki</option>
+                                      <option value="F">Perempuan</option>
+                                    </select>
+                                  </div>
+                                  <div className="grid grid-cols-2 gap-2">
+                                    <input
+                                      type="text"
                                       value={draftBirthYear}
                                       onChange={(e) => setDraftBirthYear(e.target.value)}
-                                      placeholder="Tahun lahir"
+                                      placeholder="Tahun lahir (opsional)"
                                       className="px-3 py-1.5 rounded-lg border border-stone-300 bg-white text-xs"
                                     />
                                     <input
                                       type="text"
                                       value={draftDeathYear}
                                       onChange={(e) => setDraftDeathYear(e.target.value)}
-                                      placeholder="Tahun wafat"
+                                      placeholder="Tahun meninggal (opsional)"
                                       className="px-3 py-1.5 rounded-lg border border-stone-300 bg-white text-xs"
                                     />
                                   </div>
@@ -2855,15 +3008,24 @@ export default function App() {
                           <UserPlus className="w-3.5 h-3.5 text-[#78350f]" /> Tambah Anak ke Keluarga
                           Ini
                         </p>
-                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                           <input
                             type="text"
-                            placeholder="Nama lengkap anak"
+                            placeholder="Nama lengkap anak *"
                             value={newChildName}
                             onChange={(e) => setNewChildName(e.target.value)}
                             className="border border-stone-300 rounded-lg px-2.5 py-1.5 text-xs bg-white focus:outline-none focus:border-amber-900"
                             required
                           />
+                          <input
+                            type="text"
+                            placeholder="Nama panggilan (opsional)"
+                            value={newChildNickname}
+                            onChange={(e) => setNewChildNickname(e.target.value)}
+                            className="border border-stone-300 rounded-lg px-2.5 py-1.5 text-xs bg-white focus:outline-none focus:border-amber-900"
+                          />
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                           <select
                             value={newChildGender}
                             onChange={(e) => setNewChildGender(e.target.value as Gender)}
@@ -2877,6 +3039,13 @@ export default function App() {
                             placeholder="Tahun lahir (opsional)"
                             value={newChildBirthYear}
                             onChange={(e) => setNewChildBirthYear(e.target.value)}
+                            className="border border-stone-300 rounded-lg px-2.5 py-1.5 text-xs bg-white focus:outline-none focus:border-amber-900"
+                          />
+                          <input
+                            type="text"
+                            placeholder="Tahun meninggal (opsional)"
+                            value={newChildDeathYear}
+                            onChange={(e) => setNewChildDeathYear(e.target.value)}
                             className="border border-stone-300 rounded-lg px-2.5 py-1.5 text-xs bg-white focus:outline-none focus:border-amber-900"
                           />
                         </div>

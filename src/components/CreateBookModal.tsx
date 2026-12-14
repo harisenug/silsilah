@@ -1,6 +1,6 @@
 import React, { useRef, useState } from 'react';
 import { BookPlus, Upload, X } from 'lucide-react';
-import { FamilyBookData } from '../types/family';
+import { FamilyBookData, Gender } from '../types/family';
 
 interface CreateBookModalProps {
   isOpen: boolean;
@@ -18,9 +18,15 @@ export const CreateBookModal: React.FC<CreateBookModalProps> = ({
   const [mode, setMode] = useState<'form' | 'import'>('form');
   const [bookTitle, setBookTitle] = useState('');
   const [husbandName, setHusbandName] = useState('');
+  const [husbandNickname, setHusbandNickname] = useState('');
+  const [husbandGender, setHusbandGender] = useState<Gender>('M');
   const [husbandBirthYear, setHusbandBirthYear] = useState('');
+  const [husbandDeathYear, setHusbandDeathYear] = useState('');
   const [wifeName, setWifeName] = useState('');
+  const [wifeNickname, setWifeNickname] = useState('');
+  const [wifeGender, setWifeGender] = useState<Gender>('F');
   const [wifeBirthYear, setWifeBirthYear] = useState('');
+  const [wifeDeathYear, setWifeDeathYear] = useState('');
   const [marriageYear, setMarriageYear] = useState('');
   const [residence, setResidence] = useState('');
   const [notes, setNotes] = useState('');
@@ -94,8 +100,10 @@ export const CreateBookModal: React.FC<CreateBookModalProps> = ({
         people[husbandId] = {
           id: husbandId,
           name: husbandName.trim(),
-          gender: 'M',
+          nickname: husbandNickname.trim() || undefined,
+          gender: husbandGender,
           birthYear: husbandBirthYear.trim() || undefined,
+          deathYear: husbandDeathYear.trim() || undefined,
           parentFamilyId: null,
           ownFamilyIds: ['fam-1'],
         };
@@ -106,8 +114,10 @@ export const CreateBookModal: React.FC<CreateBookModalProps> = ({
         people[wifeId] = {
           id: wifeId,
           name: wifeName.trim(),
-          gender: 'F',
+          nickname: wifeNickname.trim() || undefined,
+          gender: wifeGender,
           birthYear: wifeBirthYear.trim() || undefined,
+          deathYear: wifeDeathYear.trim() || undefined,
           parentFamilyId: null,
           ownFamilyIds: ['fam-1'],
         };
@@ -202,7 +212,7 @@ export const CreateBookModal: React.FC<CreateBookModalProps> = ({
           {mode === 'form' ? (
             <>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2">
-                <div className="space-y-3 p-4 rounded-lg border border-stone-200 bg-white">
+                <div className="space-y-2.5 p-4 rounded-lg border border-stone-200 bg-white">
                   <p className="text-xs font-semibold uppercase tracking-wider text-stone-500">
                     Generasi 1 · Suami / Ayah
                   </p>
@@ -213,16 +223,42 @@ export const CreateBookModal: React.FC<CreateBookModalProps> = ({
                     placeholder="Nama lengkap"
                     className="w-full px-3 py-2 rounded-lg border border-stone-300 text-sm focus:outline-none focus:border-amber-900"
                   />
-                  <input
-                    type="text"
-                    value={husbandBirthYear}
-                    onChange={(e) => setHusbandBirthYear(e.target.value)}
-                    placeholder="Tahun lahir (opsional)"
-                    className="w-full px-3 py-2 rounded-lg border border-stone-300 text-sm focus:outline-none focus:border-amber-900"
-                  />
+                  <div className="grid grid-cols-2 gap-2">
+                    <input
+                      type="text"
+                      value={husbandNickname}
+                      onChange={(e) => setHusbandNickname(e.target.value)}
+                      placeholder="Panggilan (opsional)"
+                      className="w-full px-3 py-2 rounded-lg border border-stone-300 text-xs focus:outline-none focus:border-amber-900"
+                    />
+                    <select
+                      value={husbandGender}
+                      onChange={(e) => setHusbandGender(e.target.value as Gender)}
+                      className="w-full px-3 py-2 rounded-lg border border-stone-300 text-xs bg-white focus:outline-none focus:border-amber-900"
+                    >
+                      <option value="M">Laki-laki</option>
+                      <option value="F">Perempuan</option>
+                    </select>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <input
+                      type="text"
+                      value={husbandBirthYear}
+                      onChange={(e) => setHusbandBirthYear(e.target.value)}
+                      placeholder="Tahun lahir (opsional)"
+                      className="w-full px-3 py-2 rounded-lg border border-stone-300 text-xs focus:outline-none focus:border-amber-900"
+                    />
+                    <input
+                      type="text"
+                      value={husbandDeathYear}
+                      onChange={(e) => setHusbandDeathYear(e.target.value)}
+                      placeholder="Tahun meninggal"
+                      className="w-full px-3 py-2 rounded-lg border border-stone-300 text-xs focus:outline-none focus:border-amber-900"
+                    />
+                  </div>
                 </div>
 
-                <div className="space-y-3 p-4 rounded-lg border border-stone-200 bg-white">
+                <div className="space-y-2.5 p-4 rounded-lg border border-stone-200 bg-white">
                   <p className="text-xs font-semibold uppercase tracking-wider text-stone-500">
                     Generasi 1 · Istri / Ibu
                   </p>
@@ -233,13 +269,39 @@ export const CreateBookModal: React.FC<CreateBookModalProps> = ({
                     placeholder="Nama lengkap"
                     className="w-full px-3 py-2 rounded-lg border border-stone-300 text-sm focus:outline-none focus:border-amber-900"
                   />
-                  <input
-                    type="text"
-                    value={wifeBirthYear}
-                    onChange={(e) => setWifeBirthYear(e.target.value)}
-                    placeholder="Tahun lahir (opsional)"
-                    className="w-full px-3 py-2 rounded-lg border border-stone-300 text-sm focus:outline-none focus:border-amber-900"
-                  />
+                  <div className="grid grid-cols-2 gap-2">
+                    <input
+                      type="text"
+                      value={wifeNickname}
+                      onChange={(e) => setWifeNickname(e.target.value)}
+                      placeholder="Panggilan (opsional)"
+                      className="w-full px-3 py-2 rounded-lg border border-stone-300 text-xs focus:outline-none focus:border-amber-900"
+                    />
+                    <select
+                      value={wifeGender}
+                      onChange={(e) => setWifeGender(e.target.value as Gender)}
+                      className="w-full px-3 py-2 rounded-lg border border-stone-300 text-xs bg-white focus:outline-none focus:border-amber-900"
+                    >
+                      <option value="F">Perempuan</option>
+                      <option value="M">Laki-laki</option>
+                    </select>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <input
+                      type="text"
+                      value={wifeBirthYear}
+                      onChange={(e) => setWifeBirthYear(e.target.value)}
+                      placeholder="Tahun lahir (opsional)"
+                      className="w-full px-3 py-2 rounded-lg border border-stone-300 text-xs focus:outline-none focus:border-amber-900"
+                    />
+                    <input
+                      type="text"
+                      value={wifeDeathYear}
+                      onChange={(e) => setWifeDeathYear(e.target.value)}
+                      placeholder="Tahun meninggal"
+                      className="w-full px-3 py-2 rounded-lg border border-stone-300 text-xs focus:outline-none focus:border-amber-900"
+                    />
+                  </div>
                 </div>
               </div>
 

@@ -210,6 +210,8 @@ export default function App() {
     targetPersonId?: string | null;
   }>({ isOpen: false, tab: 'list', targetPersonId: null });
   const [authErrorMessage, setAuthErrorMessage] = useState<string | null>(null);
+  const [hasPendingBackupReminder, setHasPendingBackupReminder] = useState<boolean>(false);
+  const [isBackupReminderDismissed, setIsBackupReminderDismissed] = useState<boolean>(false);
 
   const isSharedView = Boolean(sharedSlug);
   const isAppAdmin = isAppAdminUser(currentUser);
@@ -242,6 +244,8 @@ export default function App() {
     setEditingCoupleSide(null);
     setEditingChildId(null);
     setDiagramFocusPersonId(null);
+    setHasPendingBackupReminder(false);
+    setIsBackupReminderDismissed(false);
     const firstId =
       nextBook.rootFamilyId && nextBook.families[nextBook.rootFamilyId]
         ? nextBook.rootFamilyId
@@ -434,6 +438,8 @@ export default function App() {
 
   const mutateBook = (updater: (prev: FamilyBookData) => FamilyBookData) => {
     setBook((prev) => updater(prev));
+    setHasPendingBackupReminder(true);
+    setIsBackupReminderDismissed(false);
     if (activeCloudBook) {
       setHasUnsavedCloudChanges(true);
     }
@@ -546,7 +552,11 @@ export default function App() {
       setStatusMessage('Menyimpan perubahan ke Cloud...');
       await saveBookToCloud(currentUser, activeCloudBook.id, book, isBookOwner || isAppAdmin);
       setHasUnsavedCloudChanges(false);
-      setStatusMessage('Perubahan tersimpan di Cloud');
+      setHasPendingBackupReminder(true);
+      setIsBackupReminderDismissed(false);
+      setStatusMessage(
+        'Perubahan tersimpan di Cloud. Jangan lupa buat Backup Data (HP/PC) atau Backup Drive.'
+      );
       await refreshWorkspace(currentUser, false);
     } catch (err) {
       setStatusMessage(err instanceof Error ? err.message : 'Gagal menyimpan ke Cloud.');
@@ -699,7 +709,8 @@ export default function App() {
       setIsDriveSyncing(true);
       setStatusMessage('Menyimpan ke Google Drive...');
       await saveBookToDrive(driveAccessToken, driveFileId, book);
-      setStatusMessage('Tersimpan ke Google Drive');
+      setHasPendingBackupReminder(false);
+      setStatusMessage('Backup tersimpan ke Google Drive.');
     } catch (err) {
       setStatusMessage(err instanceof Error ? err.message : 'Gagal menyimpan ke Drive');
     } finally {
@@ -723,7 +734,8 @@ export default function App() {
     a.download = `${safeFileName}.json`;
     a.click();
     URL.revokeObjectURL(url);
-    setStatusMessage(`Backup data "${safeFileName}.json" berhasil diunduh.`);
+    setHasPendingBackupReminder(false);
+    setStatusMessage(`Backup data "${safeFileName}.json" berhasil diunduh ke perangkat Anda.`);
   };
 
   const handleImportJsonFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -1813,6 +1825,65 @@ export default function App() {
 
       {/* Main Content */}
       <main className="flex-1 max-w-7xl w-full mx-auto p-4 md:p-8">
+        {!isSharedView &&
+          canEditCurrentBook &&
+          (activeView === 'book' || activeView === 'diagram') &&
+          (isEditMode || hasPendingBackupReminder) &&
+          !isBackupReminderDismissed && (
+            <div className="mb-5 rounded-xl border border-amber-900/25 bg-[#f7f1e6] px-5 py-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+              <div className="space-y-1 min-w-0">
+                <p className="text-xs font-semibold uppercase tracking-widest text-[#78350f]">
+                  {hasPendingBackupReminder
+                    ? 'Pengingat Penting Editor · Segera Buat Backup Setelah Update Data'
+                    : 'Pesan untuk Editor · Wajib Backup Data Setelah Update'}
+                </p>
+                <p className="text-xs sm:text-sm text-stone-800 leading-relaxed">
+                  Selalu buat <strong>backup data</strong> begitu selesai memperbarui data silsilah.
+                  Simpan file backup di penyimpanan lokal <strong>HP/PC Anda saat ini</strong>{' '}
+                  (<strong>Backup Data</strong>) atau pada{' '}
+                  <strong>Google Drive Admin Keluarga</strong>, sehingga jika nanti ada sesuatu
+                  hal, data dapat langsung diketahui dan dipulihkan.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={handleBackupData}
+                  className="px-3.5 py-2 rounded-lg bg-[#78350f] hover:bg-[#5f2a0c] text-amber-50 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                >
+                  <Download className="w-3.5 h-3.5" /> Backup Data (HP/PC)
+                </button>
+                {driveAccessToken ? (
+                  <button
+                    type="button"
+                    onClick={() => void handleSaveDrive()}
+                    disabled={isDriveSyncing}
+                    className="px-3.5 py-2 rounded-lg bg-[#14532d] hover:bg-emerald-900 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                  >
+                    <Save className="w-3.5 h-3.5" /> Backup Drive Admin
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => void connectGoogleDrive(false)}
+                    disabled={isDriveSyncing}
+                    className="px-3.5 py-2 rounded-lg border border-stone-300 bg-white hover:bg-stone-100 text-stone-800 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                  >
+                    <Cloud className="w-3.5 h-3.5 text-[#78350f]" /> Hubungkan Drive Admin
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setIsBackupReminderDismissed(true)}
+                  className="p-2 rounded-lg text-stone-500 hover:text-stone-800 hover:bg-stone-200/60 cursor-pointer"
+                  aria-label="Tutup pengingat sementara"
+                  title="Tutup pengingat sementara"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+          )}
         {isSharedView && sharedLoadState === 'loading' ? (
           <div className="max-w-xl mx-auto my-12 p-8 rounded-xl bg-[#fbf9f5] border border-stone-200 text-center space-y-2">
             <p className="text-xs uppercase tracking-widest text-stone-500">Memuat Arsip</p>
